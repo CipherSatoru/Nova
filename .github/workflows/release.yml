@@ -92,6 +92,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev patchelf libfuse2t64 libfuse2 gstreamer1.0-plugins-base gstreamer1.0-plugins-good
 
+      # Pre-extract linuxdeploy and plugin so the bundler finds working binaries in PATH (bypasses AppImage FUSE issues).
+      - name: Pre-extract linuxdeploy for AppImage bundling
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/linuxdeploy-bin"
+          cd "$RUNNER_TEMP/linuxdeploy-bin"
+          # linuxdeploy (tauri-bundler 2.7's pinned version)
+          wget -q https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage
+          ./linuxdeploy-x86_64.AppImage --appimage-extract >/dev/null
+          mv squashfs-root/usr/bin/linuxdeploy .
+          # linuxdeploy-plugin-appimage (continuous)
+          wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
+          chmod +x linuxdeploy-plugin-appimage-x86_64.AppImage
+          ./linuxdeploy-plugin-appimage-x86_64.AppImage --appimage-extract >/dev/null
+          mv squashfs-root/usr/bin/linuxdeploy-plugin-appimage .
+          echo "$RUNNER_TEMP/linuxdeploy-bin" >> "$GITHUB_PATH"
+          ls -la
+
       # Developer ID certificate into a throwaway keychain (removed at the end of the job).
       - name: Import Apple signing certificate
         if: runner.os == 'macOS' && env.HAS_APPLE_CERT == 'true'
