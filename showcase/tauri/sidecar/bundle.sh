@@ -14,20 +14,22 @@ rm -rf dist && mkdir -p dist/node_modules
 # web_fetch (GG Coder's) loads its page and PDF readers by dynamic import, which a bundler can't follow: they stay
 # external and are copied below. linkedom is also bundled, because web_search imports it directly.
 WEB_EXT=(--external:@mozilla/readability --external:turndown --external:turndown-plugin-gfm --external:unpdf)
+# Pocket TTS loads its ONNX runtime natively: keep the package (and its platform binary) out of the bundle.
+POCKET_EXT=(--external:pocket-tts --external:onnxruntime-node)
 "$ES" sidekick.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/sidekick.mjs \
-  --external:@huggingface/transformers --external:ogg-opus-decoder "${WEB_EXT[@]}" \
+  --external:@huggingface/transformers --external:ogg-opus-decoder "${WEB_EXT[@]}" "${POCKET_EXT[@]}" \
   --banner:js="import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" \
   --log-level=warning
 # Each background agent runs in its own process (agents.mjs forks it from the same folder).
 "$ES" agentrun.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/agentrun.mjs \
-  --external:@huggingface/transformers --external:ogg-opus-decoder "${WEB_EXT[@]}" \
+  --external:@huggingface/transformers --external:ogg-opus-decoder "${WEB_EXT[@]}" "${POCKET_EXT[@]}" \
   --banner:js="import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" \
   --log-level=warning
-# The sign-in pages GG Coder's libraries show in the browser say Jarvis (rebrand.mjs); fails if their words moved.
+# The sign-in pages GG Coder's libraries show in the browser say Nova (rebrand.mjs); fails if their words moved.
 node rebrand.mjs dist/sidekick.mjs dist/agentrun.mjs
 # The readers and their dependencies, laid out as npm installed them (a nested copy travels with its parent).
 # One that's missing only costs web_fetch its Markdown: it falls back to plain text.
-node - linkedom @mozilla/readability turndown turndown-plugin-gfm unpdf <<'EOF'
+node - linkedom @mozilla/readability turndown turndown-plugin-gfm unpdf pocket-tts onnxruntime-node <<'EOF'
 const fs = require('node:fs'), path = require('node:path');
 const done = new Set();
 function copy(name, from) {

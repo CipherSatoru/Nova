@@ -1,6 +1,6 @@
 // Live mode (a Gemini Live call): the mic goes out as raw audio instead of to the recogniser. While a call is open
 // ({"cmd":"live_capture","on":true}) the mic streams {"type":"pcm","data":<base64>} lines: 16 kHz, 16-bit
-// little-endian, mono. Apple's voice processing (echo cancellation) is on for this mic only, so Jarvis's own voice
+// little-endian, mono. Apple's voice processing (echo cancellation) is on for this mic only, so Nova's own voice
 // from the speakers doesn't count as you cutting in. Takes and the wake word never use it.
 import AVFoundation
 import CoreAudio
@@ -67,7 +67,7 @@ final class LiveMic {
         switch status {
         case .authorized: return .open
         // Never asked, or an update re-signed ad hoc so the old grant no longer matches (macOS reports that as
-        // never asked while Settings still shows Jarvis on): ask, which shows the prompt and grants this build.
+        // never asked while Settings still shows Nova on): ask, which shows the prompt and grants this build.
         case .notDetermined: return .ask
         default: return .refused
         }
@@ -85,7 +85,7 @@ final class LiveMic {
                 // Before reading the format: voice processing changes it.
                 try input.setVoiceProcessingEnabled(true)
                 if #available(macOS 14, *) {
-                    // Don't turn down what's playing (Jarvis's own voice comes from the app, not this engine).
+                    // Don't turn down what's playing (Nova's own voice comes from the app, not this engine).
                     input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
                 }
             } catch {

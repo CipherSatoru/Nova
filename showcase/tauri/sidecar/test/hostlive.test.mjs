@@ -1,4 +1,4 @@
-// The overlay in a Live call (showcase/jarvis/host.js): the call's listening bubble shows what they say, and an
+// The overlay in a Live call (showcase/nova/host.js): the call's listening bubble shows what they say, and an
 // Allow that's open stays open while they talk (in Classic, starting to talk closes it as a no). Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,16 +13,16 @@ const agent = { visible: true, pos: { x: 0, y: 0, r: 10 }, hide: noop, setAuto: 
   listen: (o) => bubble('listen', o), prompt: (o) => bubble('prompt', o), say: (_, o) => bubble('say', o), think: () => bubble('think') };
 const window = {
   __TAURI__: { core: { invoke: (cmd, args) => { calls.push([cmd, args]); return Promise.resolve(true); } } },
-  Jarvis: { ptr: () => false, tiles: [{ creature: { agent } }] },
+  Nova: { ptr: () => false, tiles: [{ creature: { agent } }] },
 };
 const ctx = {
-  window, Jarvis: window.Jarvis, navigator: { platform: 'MacIntel' }, performance, Math, JSON, Promise, Set, Map, Array, Object, String, Number, RegExp, Date,
+  window, Nova: window.Nova, navigator: { platform: 'MacIntel' }, performance, Math, JSON, Promise, Set, Map, Array, Object, String, Number, RegExp, Date,
   document: { createElement: el, addEventListener: noop, body: el(), hidden: false },
   addEventListener: noop, setTimeout: noop, clearTimeout: noop, clearInterval: noop, setInterval: (fn) => { ticks.push(fn); return 0; },
   matchMedia: () => ({ matches: false, addEventListener: noop }), requestAnimationFrame: noop, innerWidth: 1512, innerHeight: 982,
 };
-vm.runInNewContext(fs.readFileSync(new URL('../../../jarvis/host.js', import.meta.url), 'utf8'), ctx);
-const host = window.__jarvisHost;
+vm.runInNewContext(fs.readFileSync(new URL('../../../nova/host.js', import.meta.url), 'utf8'), ctx);
+const host = window.__novaHost;
 const answers = () => calls.filter(([c, a]) => c === 'sidecar_send' && a.msg.type === 'answer');
 
 host({ kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
@@ -52,7 +52,7 @@ assert.equal(answers()[0][1].msg.text, null);
 host({ kind: 'live', state: 'closed' });
 assert.ok(bubbles.filter((b) => b.kind === 'listen').every((b) => b.closed), 'hanging up closes the bubble');
 // Esc in a Live call hangs it up (the same hang-up as a tap of the chord), and Esc is held for the whole call even
-// with Jarvis off screen; after the call it is let go. Outside a call, Esc is unchanged.
+// with Nova off screen; after the call it is let go. Outside a call, Esc is unchanged.
 {
   const sent = () => calls.filter(([c]) => c === 'sidecar_send').map(([, a]) => JSON.parse(JSON.stringify(a.msg))); // out of the vm's realm
   const tick = () => { for (const f of ticks) f(); };

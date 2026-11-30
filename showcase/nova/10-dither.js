@@ -1,5 +1,5 @@
 // Dither blobs: a shaded metaball pushed through an ordered-dither threshold into a small fixed palette.
-// Jarvis.ditherKit(options) returns a jarvis definition, so each variant only changes its look and extras.
+// Nova.ditherKit(options) returns a nova definition, so each variant only changes its look and extras.
 (() => {
   const bayer = (n) => {
     let M = [[0]];
@@ -18,13 +18,13 @@
     lines: fixed(4, [[0, 0, 0, 0], [8, 8, 8, 8], [4, 4, 4, 4], [12, 12, 12, 12]].map((r, i) => r.map((v) => v + i))),
   };
 
-  Jarvis.ditherKit = (o) => ({
+  Nova.ditherKit = (o) => ({
     id: o.id,
     label: o.label,
     bg: o.bg ?? `rgb(${o.pal[0].join(',')})`,
     create(env) {
-      const { clamp, rand } = Jarvis;
-      const S = (n) => Jarvis.sfx?.play(n);
+      const { clamp, rand } = Nova;
+      const S = (n) => Nova.sfx?.play(n);
       const PAL = o.pal, L = PAL.length - 1;
       const { n: PN, t: PT } = PATTERNS[o.pattern ?? 'bayer4'], PM = PN - 1;
       // The dither pattern is pinned to the screen, or to the body while it follows the cursor (tox, toy: its cell),
@@ -34,9 +34,9 @@
       const K = o.matrix ? 4 : 1;
       const GAP = PAL[0].map((c) => (c * 0.7) | 0);
       const SCAN = o.scan ?? 1;
-      const m = new Jarvis.Mover(env, { speed: o.speed ?? 95, accel: 2.4 });
-      const face = new Jarvis.Face();
-      const sq = new Jarvis.Spring(170, 8);
+      const m = new Nova.Mover(env, { speed: o.speed ?? 95, accel: 2.4 });
+      const face = new Nova.Face();
+      const sq = new Nova.Spring(170, 8);
       const tail = Array.from({ length: 3 }, () => ({ x: m.x, y: m.y, vx: 0, vy: 0 }));
       const ears = o.ears ? [-1, 1].map((s) => ({ s, x: m.x, y: m.y, vx: 0, vy: 0 })) : [];
       const ant = o.antenna ? Array.from({ length: 6 }, () => ({ x: m.x, y: m.y, vx: 0, vy: 0 })) : null;
@@ -47,12 +47,12 @@
       // Size: 'default', 'small' (half the body) or 'cursor' (a pixel arrow pointer). Text keeps its size either way.
       let form = (typeof location !== 'undefined' && new URLSearchParams(location.search).get('form')) || 'default', lastEnv = null;
       let userForm = form;
-      // Look: 'jarvis' (jarvis/jarvis.js: a globe of points with a lit heart, and a HUD reticle at cursor size, the
-      // default) or a character from jarvis/people.js ('sarah', 'adrian', 'rita', 'ultren', 'glayos'). Moves, sizes and
-      // everything else are shared. Any other look (a gone one) is JARVIS; 'classic', the goo blob and its arrow, is
-      // only drawn when a page has no jarvis.js.
-      const drawn = (l) => (l === 'jarvis' ? Jarvis.jarvis : Jarvis.people?.[l]);
-      const pickLook = (l) => (drawn(l) ? l : drawn('jarvis') ? 'jarvis' : 'classic');
+      // Look: 'nova' (nova/nova.js: a globe of points with a lit heart, and a HUD reticle at cursor size, the
+      // default) or a character from nova/people.js ('sarah', 'adrian', 'rita', 'ultren', 'glayos'). Moves, sizes and
+      // everything else are shared. Any other look (a gone one) is NOVA; 'classic', the goo blob and its arrow, is
+      // only drawn when a page has no nova.js.
+      const drawn = (l) => (l === 'nova' ? Nova.nova : Nova.people?.[l]);
+      const pickLook = (l) => (drawn(l) ? l : drawn('nova') ? 'nova' : 'classic');
       let look = pickLook(typeof location !== 'undefined' ? new URLSearchParams(location.search).get('look') : null);
       const jst = { spin: 0, dt: 0.016 };
       // Each hand springs to its pose in the body's own space (o: its offset from the body), so it moves with the body
@@ -100,7 +100,7 @@
         }
       };
       const put = (x, y, lvl = 0) => setPx(x, y, PAL[clamp(lvl, 0, L)]);
-      // JARVIS draws points that overlap; the brightest one in each cell wins, then they're written once.
+      // NOVA draws points that overlap; the brightest one in each cell wins, then they're written once.
       const jbuf = new Map();
       const jput = (x, y, l) => {
         const gx = Math.round(x), gy = Math.round(y);
@@ -223,12 +223,12 @@
         rows.forEach((r, j) => { for (let i = 0; i < r.length; i++) if (r[i] === '#') for (let a = 0; a < sc; a++) for (let b = 0; b < sc; b++) put(x0 + 2 + i * sc + b, y0 + 2 + j * sc + a, ink); });
       };
       const drawHands = (bx, by) => {
-        if (arms < 0.12 || form === 'cursor' || look === 'jarvis') return;
+        if (arms < 0.12 || form === 'cursor' || look === 'nova') return;
         // Floating mitts, no arms: they pop out of the body edge and stay readable over it.
         const hr = Math.max(2, Math.round(((R * 0.25) / P) * Math.min(1, arms * 1.25)));
         for (const h of hands) {
           const sx = bx + h.s * R * 0.62, sy = by + R * 0.18;
-          const gx = Math.round(Jarvis.lerp(sx, bx + h.o.x, arms) / P), gy = Math.round(Jarvis.lerp(sy, by + h.o.y, arms) / P);
+          const gx = Math.round(Nova.lerp(sx, bx + h.o.x, arms) / P), gy = Math.round(Nova.lerp(sy, by + h.o.y, arms) / P);
           disc(gx, gy, hr + 1, hr + 1, 0);
           disc(gx, gy, hr, hr, Math.max(1, L - 1));
           for (let i = -hr + 1; i < hr; i++) put(gx + i, gy + hr - 1, Math.max(1, L - 2));
@@ -361,7 +361,7 @@
             if (Math.random() < dt * 50) spawn(m.x + rand(-0.4, 0.4) * R, m.y + R * 1.1, rand(-20, 20), rand(10, 60), 0, L - 1, 0, 2.6);
           }
         } else {
-          m.stretch = Jarvis.damp(m.stretch, 0, 8, dt);
+          m.stretch = Nova.damp(m.stretch, 0, 8, dt);
           if (p.v === 'materialize' && p.state === 'in' && u < 0.7) {
             // sparks converge on the body from a ring around it
             for (let i = 0; i < Math.ceil(dt * 90); i++) {
@@ -426,7 +426,7 @@
       // frame is scaled, squashed and turned around the body point (like the CRT effect), and the form swaps at the
       // smallest moment. Each morph picks a style other than the last and jitters its timing, so no two look the same;
       // LED sparks gather in (shrinking) or burst out (growing).
-      const MORPHS = ['swirl', 'squash', 'shake'], lerp = Jarvis.lerp;
+      const MORPHS = ['swirl', 'squash', 'shake'], lerp = Nova.lerp;
       let mo = null, lastMorph = null;
       const mEase = (u) => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2);
       const mBack = (u) => 1 + 2.2 * (u - 1) ** 3 + 1.2 * (u - 1) ** 2;
@@ -478,22 +478,22 @@
         if (toCursor) sparks(true, Math.round(rand(14, 24)), R * rand(1.6, 2.4));
       });
 
-      // A drawn look: JARVIS's globe (or reticle at cursor size), or a character, with what it's doing passed in
+      // A drawn look: NOVA's globe (or reticle at cursor size), or a character, with what it's doing passed in
       // for its motion and face.
       const drawLook = (bx, by, env) => {
         const J = drawn(look);
         if (!J) return;
         const A = act?.name;
         Object.assign(jst, {
-          t, mode: pose?.mode ?? null, heard: pose?.heard, voice: window.Jarvis.voiceOut?.playing() ? window.Jarvis.voiceOut.level() : null, act: A ?? null, actA: act?.a ?? 0,
+          t, mode: pose?.mode ?? null, heard: pose?.heard, voice: window.Nova.voiceOut?.playing() ? window.Nova.voiceOut.level() : null, act: A ?? null, actA: act?.a ?? 0,
           open: face.open, look: [face.lookX, face.lookY], speed: m.speed, vx: m.vx, sq: sq.x,
           wide: face.wide, dizzy: face.dizzy, happy: face.happy, sleepy: Math.max(env.sleepy ?? 0, face.sleepy ?? 0),
           mouth: pose?.mouth ?? (act && { wave: null, hype: 'shout', remind: 'o', upset: 'frown', motivate: 'grin' }[A]),
           brow: pose ? pose.brow : A === 'upset' ? 'angry' : A === 'motivate' ? 'determined' : A === 'remind' ? 'raised' : null,
-          rest: pose?.rest ?? null, feel: pose?.feel ?? null, // the voice's feeling: the mouth between words, and JARVIS's heart
+          rest: pose?.rest ?? null, feel: pose?.feel ?? null, // the voice's feeling: the mouth between words, and NOVA's heart
         });
         // The globe's points overlap (the brightest wins); a character is drawn in layers (the last one wins).
-        if (look !== 'jarvis') {
+        if (look !== 'nova') {
           const k = { put, L, th };
           if (form === 'cursor') J.cursor(k, Math.round(bx / P), Math.round(by / P), Math.round(bx / P) - AX, Math.round(by / P) - AY, jst);
           else J.body(k, bx / P, by / P, R / P, jst);
@@ -595,7 +595,7 @@
         setLook(l) { look = pickLook(l); jst.spin = 0; jst.tail = null; },
         resize(env) {
           lastEnv = env;
-          const S = Jarvis.unit(env);
+          const S = Nova.unit(env);
           const base = (S / 110) * (o.pixel ?? 1);
           P = K > 1 ? K * Math.max(1, Math.round(base / K)) : Math.max(o.pixel < 1 ? 2 : 3, Math.round(base));
           gw = Math.ceil(env.w / P); gh = Math.ceil(env.h / P);
@@ -675,7 +675,7 @@
             if (pose.tr) tr = pose.tr;
             ox = pose.ox ?? 0; oy = pose.oy ?? 0;
           }
-          arms = Jarvis.damp(arms, act ? 1 : pose?.arms ?? 0, act || pose?.arms ? 10 : 6, dt);
+          arms = Nova.damp(arms, act ? 1 : pose?.arms ?? 0, act || pose?.arms ? 10 : 6, dt);
           // The gesture offsets (ox, oy: a hop, a shake) move the body, and the hands with it.
           for (const h of hands) { const tg = h.s < 0 ? tl : tr; spring(h.o, tg[0] * R, tg[1] * R, 150, 13, dt); h.x = m.x + ox + h.o.x; h.y = m.y + oy + h.o.y; }
           for (let i = parts.length - 1; i >= 0; i--) {
@@ -842,7 +842,7 @@
             const sf = env.safe ?? {}, top = Math.ceil(((sf.top ?? 0) + R * 0.9) / P);
             const gx = clamp(Math.round((bx + side * R * 0.95) / P), Math.ceil(((sf.left ?? 0) + R * 0.4) / P), Math.floor((env.w - (sf.right ?? 0) - R * 0.4) / P));
             const gy = Math.max(top, Math.round((by - R * 1.3) / P) - Math.round(Math.abs(Math.sin(act.a * 6))));
-            if (look === 'jarvis') Jarvis.jarvis?.readout({ put, L }, gx, gy, icon, act.a, act.dur, !(P < 6 && form === 'default'));
+            if (look === 'nova') Nova.nova?.readout({ put, L }, gx, gy, icon, act.a, act.dur, !(P < 6 && form === 'default'));
             else bubble(gx, gy, icon);
           }
           plug?.gridOver?.(env);
@@ -956,7 +956,7 @@
     },
   });
 
-  Jarvis.register(Jarvis.ditherKit({
+  Nova.register(Nova.ditherKit({
     id: 'dither', label: 'Dither blob', bg: '#0f380f',
     pal: [[15, 56, 15], [48, 98, 48], [139, 172, 15], [155, 188, 15]],
     grid: 'rgba(15,56,15,0.18)',

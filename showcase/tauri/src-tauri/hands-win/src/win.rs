@@ -208,14 +208,14 @@ pub fn elevated_above_me(pid: u32) -> bool {
     el == Some(true)
 }
 
-/// Never point at Jarvis itself (its overlay windows cover every screen).
-pub fn is_jarvis(pid: u32, exe: &str) -> bool {
+/// Never point at Nova itself (its overlay windows cover every screen).
+pub fn is_nova(pid: u32, exe: &str) -> bool {
     static ME: OnceLock<(u32, Option<u32>)> = OnceLock::new();
     let (me, parent) = *ME.get_or_init(|| {
         let me = std::process::id();
         (me, parent_pid(me))
     });
-    pid == me || Some(pid) == parent || ["jarvis", "jarvis-voice", "jarvis-hands"].contains(&exe.to_lowercase().as_str())
+    pid == me || Some(pid) == parent || ["nova", "nova-voice", "nova-hands"].contains(&exe.to_lowercase().as_str())
 }
 
 // ---------- windows ----------
@@ -309,7 +309,7 @@ fn win_of(h: HWND, min: bool) -> Option<Win> {
         pid = real_pid(h, pid);
     }
     let (mut app, exe) = proc_names(pid);
-    if is_jarvis(pid, &exe) {
+    if is_nova(pid, &exe) {
         return None;
     }
     if exe.eq_ignore_ascii_case("ApplicationFrameHost") && !title.is_empty() {
@@ -332,7 +332,7 @@ pub fn front_hwnd() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
-/// The app in front (its process), unless that's Jarvis.
+/// The app in front (its process), unless that's Nova.
 pub fn front_pid() -> Option<u32> {
     let h = front_hwnd();
     if h.0.is_null() {
@@ -343,7 +343,7 @@ pub fn front_pid() -> Option<u32> {
         pid = real_pid(h, pid);
     }
     let (_, exe) = proc_names(pid);
-    (!is_jarvis(pid, &exe)).then_some(pid)
+    (!is_nova(pid, &exe)).then_some(pid)
 }
 
 pub fn front_hands_off() -> Option<&'static str> {
@@ -366,7 +366,7 @@ pub fn no_window(target: &str) -> String {
     format!("No matching window is open{}.", target.strip_prefix("app:").map(|n| format!(" for {n}")).unwrap_or_default())
 }
 
-/// A target to a window. "front" = the frontmost app that isn't Jarvis.
+/// A target to a window. "front" = the frontmost app that isn't Nova.
 pub fn resolve(target: &str) -> Option<Win> {
     let all = windows();
     if target == "front" {
@@ -445,7 +445,7 @@ pub fn bring_to_front(w: &Win) -> bool {
     front_pid() == Some(w.pid)
 }
 
-/// The topmost window (not Jarvis) under a screen point.
+/// The topmost window (not Nova) under a screen point.
 pub fn window_at(x: f64, y: f64) -> Option<Win> {
     windows().into_iter().find(|w| w.r.contains(x, y))
 }

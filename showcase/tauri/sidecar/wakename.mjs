@@ -1,23 +1,15 @@
-// The wake word's name: Jarvis ("Hey Jarvis"), or one the user picks ("Hey Friday"). The voice helper
-// (voice/main.swift, WakeWord.setName) applies the same rule; this one turns a typed name into one to save, or says
-// why not, before it gets that far.
-export const DEFAULT_WAKE_NAME = 'Jarvis';
-// Words people say all the time: as a wake name, "Hey there"-style chatter would wake Jarvis.
-const COMMON = new Set(['hello', 'there', 'okay', 'yeah', 'thanks', 'sorry', 'right', 'what', 'this', 'that', 'with', 'have',
-  'just', 'like', 'about', 'would', 'could', 'really', 'maybe', 'guys', 'everyone', 'everybody', 'buddy', 'listen', 'look',
-  'siri', 'alexa', 'google']);
+// The wake word's name is fixed at setup: Nova. It is not a setting any more — a voice helper on every platform
+// uses the same constant, so "Hey Nova" always means the same thing and a reply can never be misnamed.
+import { WAKE_NAME } from './brand.mjs';
 
-/** Typed text → { ok: true, name } (name '' means back to Jarvis) or { ok: false, why }. */
+export const DEFAULT_WAKE_NAME = WAKE_NAME;
+
+/** Typed text → { ok: true } only when it agrees with the fixed name; otherwise a short explanation. */
 export function cleanWakeName(raw) {
   const t = String(raw ?? '').trim().replace(/^(hey|hi)[\s,]+/i, '');
-  if (!t || /^jarvis$/i.test(t)) return { ok: true, name: '' };
-  if (/\s/.test(t)) return { ok: false, why: 'Just one word, please, like Friday.' };
-  const w = t.replace(/[^\p{L}]/gu, '');
-  if (w.length !== t.length) return { ok: false, why: 'Letters only, please.' };
-  if (w.length < 4) return { ok: false, why: 'At least 4 letters, so it isn\'t heard by mistake.' };
-  if (w.length > 20) return { ok: false, why: 'That\'s a bit long. 20 letters at most.' };
-  if (COMMON.has(w.toLowerCase())) return { ok: false, why: `"${w}" comes up in everyday talk (or wakes another assistant), so I'd wake by mistake. Pick a name.` };
-  return { ok: true, name: w[0].toUpperCase() + w.slice(1).toLowerCase() };
+  if (!t || t.toLowerCase() === WAKE_NAME.toLowerCase()) return { ok: true, name: '' };
+  return { ok: false, why: `The name is fixed at setup: ${WAKE_NAME}. It can't be changed here.` };
 }
 
-export const wakeName = (config) => config?.wakeName || DEFAULT_WAKE_NAME;
+// Saved wakeName values from older builds are ignored: the fixed name wins.
+export const wakeName = () => WAKE_NAME;

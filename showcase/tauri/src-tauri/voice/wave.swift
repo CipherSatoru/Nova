@@ -45,7 +45,7 @@ final class Wave {
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.alphaValue = 0
-        panel.setAccessibilityLabel("Jarvis is listening")
+        panel.setAccessibilityLabel("Nova is listening")
 
         let view = NSView(frame: NSRect(origin: .zero, size: size))
         view.wantsLayer = true
@@ -91,7 +91,7 @@ final class Wave {
         }
     }
 
-    /// The Jarvis pixel frame: corners cut in two 2-pt steps (same as the setup guide's .px boxes).
+    /// The Nova pixel frame: corners cut in two 2-pt steps (same as the setup guide's .px boxes).
     private static func pixelPill(_ r: CGRect) -> CGPath {
         let s: CGFloat = 2, (x0, y0, x1, y1) = (r.minX, r.minY, r.maxX, r.maxY)
         let pts: [(CGFloat, CGFloat)] = [

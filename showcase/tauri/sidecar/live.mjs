@@ -2,13 +2,13 @@
 // as 16 kHz PCM, her voice comes back as 24 kHz PCM, and Gemini's own voice activity detection decides when you've
 // stopped and when you cut in. Calls outlive Google's session limit: the server hands out resumption handles, and a
 // goAway or a drop reconnects with the last good one. The socket is injected (connect has the SDK's shape,
-// ai.live.connect), so tests drive a fake one. Everything Jarvis-specific (prompt, tools, playback, the panel) stays
+// ai.live.connect), so tests drive a fake one. Everything Nova-specific (prompt, tools, playback, the panel) stays
 // with the caller; this only reports what happened through emit():
 //   {type:'state', state}          connecting | listening | thinking | speaking | closed
 //   {type:'turn'}                  their new turn: the first words heard after her last turn ended (before its caption)
 //   {type:'audio', id, rate, pcm}  a chunk of her voice (base64 PCM16 mono); one id per reply
 //   {type:'audioEnd', id}          that reply's audio is all here
-//   {type:'caption', who, text, done}  who: user | jarvis; text is the whole turn so far; done at the turn's end
+//   {type:'caption', who, text, done}  who: user | nova; text is the whole turn so far; done at the turn's end
 //   {type:'interrupted'}           you cut in: stop playback now
 //   {type:'toolCall', calls}       [{id, name, args}]; answer with respond()
 //   {type:'toolCancel', ids}       Gemini dropped those calls (you cut in): abort them
@@ -60,7 +60,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
   };
   const endTurn = () => {
     if (heard) emit({ type: 'caption', who: 'user', text: heard, done: true });
-    if (said) emit({ type: 'caption', who: 'jarvis', text: said, done: true });
+    if (said) emit({ type: 'caption', who: 'nova', text: said, done: true });
     if (audioOut) emit({ type: 'audioEnd', id: `live-${turn}` });
     heard = said = ''; audioOut = false; turn++; userTurn = true;
   };
@@ -109,7 +109,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     if (live.state === 'listening' && (c.modelTurn?.parts?.length || c.outputTranscription?.text)) setState('thinking');
     if (c.outputTranscription?.text) {
       said += c.outputTranscription.text;
-      emit({ type: 'caption', who: 'jarvis', text: said, done: false });
+      emit({ type: 'caption', who: 'nova', text: said, done: false });
     }
     if (c.turnComplete) { endTurn(); setState('listening'); }
   }

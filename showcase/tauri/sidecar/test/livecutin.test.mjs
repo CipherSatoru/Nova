@@ -40,7 +40,7 @@ const setup = async () => {
   const t = fakeTransport();
   const uis = [];
   const call = createLiveCall({
-    makeBrain: async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools: [], system: () => 'You are Jarvis.' }),
+    makeBrain: async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools: [], system: () => 'You are Nova.' }),
     ui: (m) => uis.push(m), send: () => {}, ask: async () => null, toClassic: () => {},
   });
   await call.toggle();

@@ -1,5 +1,5 @@
-// Tauri host bridge. The shell calls __jarvisPtr(x, y) with the real cursor each frame and
-// __jarvisHost(msg) with messages from the sidekick's brain (the gg-agent sidecar).
+// Tauri host bridge. The shell calls __novaPtr(x, y) with the real cursor each frame and
+// __novaHost(msg) with messages from the sidekick's brain (the gg-agent sidecar).
 // The page answers through set_hot (click-through; set_hit_rects on Linux), set_typing (keyboard focus) and sidecar_send.
 // A no-op outside Tauri.
 (() => {
@@ -8,64 +8,64 @@
   const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
   const typing = (on) => invoke('set_typing', { on }).catch(() => {});
   // Drawings (ink.js) talk to the sidecar (started, waits done, buttons, closed cards) and arm the shell's click watch.
-  if (Jarvis.ink) { Jarvis.ink.send = send; Jarvis.ink.invoke = (cmd, args) => invoke(cmd, args).catch(() => {}); }
+  if (Nova.ink) { Nova.ink.send = send; Nova.ink.invoke = (cmd, args) => invoke(cmd, args).catch(() => {}); }
   // The agents' corner (agent-home.js): Stop, Allow, file tiles and Open folder go to the sidecar.
-  if (Jarvis.agentHome) Jarvis.agentHome.send = send;
-  window.__jarvisClick = (x, y) => Jarvis.ink?.click(x, y);
+  if (Nova.agentHome) Nova.agentHome.send = send;
+  window.__novaClick = (x, y) => Nova.ink?.click(x, y);
 
-  window.__jarvisSafe = (s) => Jarvis.setSafe?.(s);
+  window.__novaSafe = (s) => Nova.setSafe?.(s);
   // macOS: the voice helper can draw the cursor-form sidekick while it just follows the cursor (agent.js nativeStep,
   // voice/buddy.swift). Not available (Windows, helper not running): the page keeps drawing it.
   let buddyOff = /Mac/.test(navigator.platform) ? 0 : Infinity;
-  const buddyGone = (ms) => { buddyOff = performance.now() + ms; Jarvis.buddy.onEvent?.({ state: 'gone' }); };
-  Jarvis.buddy = {
+  const buddyGone = (ms) => { buddyOff = performance.now() + ms; Nova.buddy.onEvent?.({ state: 'gone' }); };
+  Nova.buddy = {
     onEvent: null,
     available: () => performance.now() > buddyOff,
     show: (msg) => invoke('buddy', { msg: { ...msg, on: true } }).then((ok) => { if (!ok) buddyGone(10000); }, () => buddyGone(60000)),
     hide: () => invoke('buddy', { msg: { on: false } }).catch(() => {}),
   };
-  window.__jarvisBuddy = (m) => { Jarvis.wake?.(); Jarvis.buddy.onEvent?.(m); };
-  // handsBusy: Jarvis is acting in another app (it may take the real cursor), so clicks always go through.
+  window.__novaBuddy = (m) => { Nova.wake?.(); Nova.buddy.onEvent?.(m); };
+  // handsBusy: Nova is acting in another app (it may take the real cursor), so clicks always go through.
   let hot = null, cursor = null, handsBusy = false;
   // Linux ("x11" or "wayland", set by the shell): clicks are let through by region instead (below).
-  const LINUX = !!window.JARVIS_LINUX;
+  const LINUX = !!window.NOVA_LINUX;
   const setHot = (h) => { if (!LINUX && h !== hot) { hot = h; invoke('set_hot', { hot: h }).catch(() => { hot = null; }); } };
-  window.__jarvisPtr = (x, y, t) => {
-    if (!window.Jarvis?.ptr) return;
+  window.__novaPtr = (x, y, t) => {
+    if (!window.Nova?.ptr) return;
     cursor = [x, y];
-    Jarvis.ink?.ptr(x, y);
-    Jarvis.askBar?.ptr(x, y);
-    const h = Jarvis.ptr(x, y, t);
-    setHot(h && !handsBusy && !Jarvis.game);
+    Nova.ink?.ptr(x, y);
+    Nova.askBar?.ptr(x, y);
+    const h = Nova.ptr(x, y, t);
+    setHot(h && !handsBusy && !Nova.game);
   };
   // The shell only sends the cursor when it moves, but what's under a resting cursor can change (an Allow button
   // grows into place there while a reply is spoken): look again a few times a second, or a click on it goes to the
   // app below until the mouse moves. Linux sends its click areas on a timer of its own (below).
-  if (!LINUX) setInterval(() => { if (cursor && window.Jarvis?.ptr) setHot(Jarvis.ptr(cursor[0], cursor[1]) && !handsBusy && !Jarvis.game); }, 120);
+  if (!LINUX) setInterval(() => { if (cursor && window.Nova?.ptr) setHot(Nova.ptr(cursor[0], cursor[1]) && !handsBusy && !Nova.game); }, 120);
   // macOS: a fullscreen game is in front (fullscreen.rs). It holds the cursor, so every click is its own and the
   // Sidekick stops following the cursor (agent.js).
-  window.__jarvisGame = (on) => { if (!window.Jarvis) return; Jarvis.game = !!on; if (on) setHot(false); };
+  window.__novaGame = (on) => { if (!window.Nova) return; Nova.game = !!on; if (on) setHot(false); };
 
   // Linux: click-through by region. On Wayland the cursor can't be followed over other apps, so instead of flipping
-  // the whole window as the cursor comes and goes, the page says which rectangles take clicks (Jarvis, its
+  // the whole window as the cursor comes and goes, the page says which rectangles take clicks (Nova, its
   // bubbles, cards and buttons) and the shell makes them the window's input shape. X11 sessions work the same way.
   if (LINUX) {
     let sent = '', sentAt = 0;
     setInterval(() => {
-      if (!window.Jarvis?.hitTest) return;
+      if (!window.Nova?.hitTest) return;
       const rects = [];
       const grown = (r) => rects.push(Math.floor(r[0]) - 8, Math.floor(r[1]) - 8, Math.ceil(r[2]) + 16, Math.ceil(r[3]) + 16);
-      for (const r of Jarvis.inkRects?.() ?? []) grown(r);
-      const card = Jarvis.panelRect?.();
+      for (const r of Nova.inkRects?.() ?? []) grown(r);
+      const card = Nova.panelRect?.();
       if (card) grown(card);
-      const bar = Jarvis.askBarRect?.();
+      const bar = Nova.askBarRect?.();
       if (bar) grown(bar);
-      for (const r of Jarvis.homeRects?.() ?? []) grown(r);
-      const capsule = Jarvis.notchTakes?.() ? Jarvis.notchRect?.() : null;
+      for (const r of Nova.homeRects?.() ?? []) grown(r);
+      const capsule = Nova.notchTakes?.() ? Nova.notchRect?.() : null;
       if (capsule) grown(capsule);
       // Sampled a little past the canvas: hit areas can reach beyond what's drawn.
-      const box = Jarvis.hitBox();
-      if (box) rects.push(...Jarvis.hitRects(Jarvis.hitTest, [box[0] - 48, box[1] - 48, box[2] + 96, box[3] + 96]));
+      const box = Nova.hitBox();
+      if (box) rects.push(...Nova.hitRects(Nova.hitTest, [box[0] - 48, box[1] - 48, box[2] + 96, box[3] + 96]));
       const key = rects.join(','), now = performance.now();
       // Sent when it changes, and again every couple of seconds in case the window's shape was reset under it.
       if (key === sent && now - sentAt < 2000) return;
@@ -75,7 +75,7 @@
   }
 
   let agent = null;
-  const getAgent = () => (agent ??= Jarvis.tiles?.find((t) => t.creature?.agent)?.creature.agent ?? null);
+  const getAgent = () => (agent ??= Nova.tiles?.find((t) => t.creature?.agent)?.creature.agent ?? null);
 
   // ---------- typing: an input bubble, or the field beside the cursor ----------
   // The bubble (API keys, Allow/Decline, the area follow-up): a real (invisible) input collects keys, so paste, IME
@@ -83,14 +83,14 @@
   const field = document.createElement('input');
   Object.assign(field.style, { position: 'fixed', left: '0', top: '0', width: '1px', height: '1px', opacity: '0', pointerEvents: 'none' });
   // Its name is its look's (the sidecar's LOOKS).
-  const NAMES = { jarvis: 'JARVIS', glayos: 'GlayOS', ultren: 'Ultren', sarah: 'Sarah', adrian: 'Adrian', rita: 'Rita X' };
-  field.setAttribute('aria-label', 'Message for Jarvis');
+  const NAMES = { nova: 'NOVA', glayos: 'GlayOS', ultren: 'Ultren', sarah: 'Sarah', adrian: 'Adrian', rita: 'Rita X' };
+  field.setAttribute('aria-label', 'Message for Nova');
   field.autocomplete = 'off'; field.spellcheck = false;
   document.addEventListener('DOMContentLoaded', () => document.body.appendChild(field));
   if (document.body) document.body.appendChild(field);
 
   let ask = null;
-  const bar = Jarvis.askBar;
+  const bar = Nova.askBar;
   const focusField = () => { typing(true); setTimeout(() => (ask?.bar ? bar.focus() : field.focus()), 30); ask?.h.focus(true); };
   // Enter sends and Esc closes, in the bubble's hidden input and in the field (where Shift+Enter adds a line).
   const askKey = (e, text, lines = false) => {
@@ -174,7 +174,7 @@
   // An answer that turns into points (or cites sources) reads better on the card than in a bubble.
   const LISTY = /\n\s*(?:[-*•]|\d+[.)])\s+\S|\n\s*sources?\s*:/i;
   const panel = () => {
-    const p = Jarvis.panel;
+    const p = Nova.panel;
     if (p && !p.onLink) p.onLink = (url) => send({ type: 'open_link', url });
     return p;
   };
@@ -185,11 +185,11 @@
   let current = null;
   const MOODS = { hype: 'happy', wave: 'happy', upset: 'annoyed', remind: 'concerned', motivate: 'determined' };
   // Notch mode (notch.js): the turn plays in the capsule at the notch instead of beside the cursor.
-  const notchOn = () => !!Jarvis.notch?.enabled;
+  const notchOn = () => !!Nova.notch?.enabled;
   // One place per setting: in notch mode everything (state and replies) is in the capsule.
   const capR = notchOn;
-  const N = () => Jarvis.notch;
-  if (Jarvis.notch) Jarvis.notch._busy = () => responding;
+  const N = () => Nova.notch;
+  if (Nova.notch) Nova.notch._busy = () => responding;
   const toolWords = (anim) => {
     if (anim.tool === 'web') return webStatus(anim);
     const w = [anim.label, anim.detail].filter(Boolean).join(' ');
@@ -206,7 +206,7 @@
     me.t = setInterval(() => {
       if (autoListen !== me) return;
       if (Date.now() - t0 > 90_000 || ask) return dropAutoListen();
-      const done = !getAgent()?.typing() && (Jarvis.voiceOut ? Jarvis.voiceOut.finished(l.speech) : true);
+      const done = !getAgent()?.typing() && (Nova.voiceOut ? Nova.voiceOut.finished(l.speech) : true);
       if (!done) { me.quietAt = 0; return; }
       me.quietAt ||= Date.now();
       if (Date.now() - me.quietAt < 400) return;
@@ -216,13 +216,13 @@
     autoListen = me;
   }
 
-  // Wake word: once a reply has been typed out and said, the sidecar may listen for "Hey Jarvis" again.
+  // Wake word: once a reply has been typed out and said, the sidecar may listen for "Hey Nova" again.
   let saidWatch = null;
   function reportSaid(rid) {
     clearInterval(saidWatch);
     const t0 = Date.now();
     saidWatch = setInterval(() => {
-      const done = !getAgent()?.typing() && (Jarvis.voiceOut ? Jarvis.voiceOut.finished(rid) : true);
+      const done = !getAgent()?.typing() && (Nova.voiceOut ? Nova.voiceOut.finished(rid) : true);
       if (!done && Date.now() - t0 < 90_000) return;
       clearInterval(saidWatch); saidWatch = null;
       send({ type: 'reply_said' });
@@ -244,7 +244,7 @@
       current = null;
     }
     // Every queued tool has finished but the turn is still going: keep a quiet thinking tag up until the next thing.
-    if (responding && !notchOn() && !speech && !thought && !listen?.open && !research && !agentish && !Jarvis.ink?.playing) {
+    if (responding && !notchOn() && !speech && !thought && !listen?.open && !research && !agentish && !Nova.ink?.playing) {
       thought = getAgent()?.think('', { stream: true, quiet: true }) ?? null;
     }
   }
@@ -264,10 +264,10 @@
     // Notch mode: the words and the end of the turn go to the capsule, never held behind a drawing.
     if (capR() && (e.type === 'text' || e.type === 'done') && !deferred) { agentEvent(e); return; }
     if (deferred && !PASS.has(e.type)) { deferred.push(e); return; }
-    if (!PASS.has(e.type) && ['text', 'done', 'emote', 'trail'].includes(e.type) && Jarvis.ink?.playing) {
+    if (!PASS.has(e.type) && ['text', 'done', 'emote', 'trail'].includes(e.type) && Nova.ink?.playing) {
       deferred = [e];
       // Never held for good, even if a drawing gets stuck.
-      Promise.race([Jarvis.ink.whenIdle(), new Promise((r) => setTimeout(r, 150_000))]).then(flushDeferred);
+      Promise.race([Nova.ink.whenIdle(), new Promise((r) => setTimeout(r, 150_000))]).then(flushDeferred);
       return;
     }
     agentEvent(e);
@@ -286,13 +286,13 @@
         a.hand?.end();
         responding = true;
         a.working?.(true);
-        Jarvis.voiceOut?.warm?.();
+        Nova.voiceOut?.warm?.();
         heard = null;
         research = false; fromWeb = false; spoken = '';
         agentish = !!e.agentish;
         if (agentish) {
           const p = a.visible ? [a.pos.x, a.pos.y - a.pos.r - 28] : cursor ? [cursor[0] + 30, cursor[1] + 26] : [innerWidth / 2, innerHeight / 3];
-          Jarvis.agentHome?.hatch(p);
+          Nova.agentHome?.hatch(p);
         } else if (notchOn()) N().begin();
         else if (!listen?.open && !waveTurn) thought = a.think('', { stream: true });
         break;
@@ -370,17 +370,17 @@
       case 'draw':
         endTalk();
         if (notchOn()) N().yieldTo('Showing you');
-        Jarvis.ink?.play(e);
+        Nova.ink?.play(e);
         break;
-      case 'ink_clear': Jarvis.ink?.clear(e); break;
-      case 'ink_stale': Jarvis.ink?.stale(); break;
+      case 'ink_clear': Nova.ink?.clear(e); break;
+      case 'ink_stale': Nova.ink?.stale(); break;
       // A drawn list's items after the user added or edited one on the card.
-      case 'list_items': Jarvis.ink?.listItems?.(e.part, e.items); break;
+      case 'list_items': Nova.ink?.listItems?.(e.part, e.items); break;
       case 'tool_target': {
         // The real window being captured, in global screen points → this overlay's coordinates.
         const job = current?.id === e.id ? current : jobs.find((j) => j.id === e.id);
         if (!job || !e.window?.bounds) break;
-        const [x, y, w, h] = e.window.bounds, o = Jarvis.origin ?? { x: 0, y: 0 };
+        const [x, y, w, h] = e.window.bounds, o = Nova.origin ?? { x: 0, y: 0 };
         const rect = [x - o.x, y - o.y, x - o.x + w, y - o.y + h];
         job.target = rect; job.targetName = e.window.app;
         job.h?.target(rect, e.window.app);
@@ -404,7 +404,7 @@
       case 'done':
         responding = false;
         a.working?.(false);
-        if (agentish) { agentish = false; Jarvis.agentHome?.hatchOff(); }
+        if (agentish) { agentish = false; Nova.agentHome?.hatchOff(); }
         if (research) panel()?.end(fromWeb ? 'From the web' : 'Answer');
         research = waveTurn = false;
         endTalk();
@@ -416,7 +416,7 @@
         dropAutoListen();
         responding = false;
         a.working?.(false);
-        if (agentish) { agentish = false; Jarvis.agentHome?.hatchOff(); }
+        if (agentish) { agentish = false; Nova.agentHome?.hatchOff(); }
         if (research) panel()?.fail(e.message);
         research = waveTurn = false;
         endTalk();
@@ -432,7 +432,7 @@
   // ---------- voice (⌃⌥) ----------
   function onVoice(m) {
     // Windows: the pen trail while the talk keys are held (pen.js).
-    if (m.type === 'ink') { Jarvis.pen?.(m); return; }
+    if (m.type === 'ink') { Nova.pen?.(m); return; }
     const a = getAgent();
     if (!a) return;
     if ((m.type === 'state' && m.state !== 'listening') || m.type === 'final') hearing = false;
@@ -450,7 +450,7 @@
         thought?.end(); thought = null;
         if (a.visible) a.hide();
         N().listen();
-        Jarvis.sfx?.play('listen');
+        Nova.sfx?.play('listen');
         return;
       }
       // macOS: the listening shows as voice bars beside the cursor, so the sidekick steps away until it answers.
@@ -458,7 +458,7 @@
         waveTurn = true;
         thought?.end(); thought = null;
         if (a.visible) a.hide();
-        Jarvis.sfx?.play('listen');
+        Nova.sfx?.play('listen');
         return;
       }
       listen = a.listen({ placeholder: m.mode === 'handsfree' ? 'Listening… tap again to send' : 'Listening…' });
@@ -470,13 +470,13 @@
       if (notchOn()) { N().heard(m.text); N().think(); }
       // Keep what was heard on screen until the agent starts thinking.
       if (listen) { listen.set(m.text).processing(); heard = listen; listen = null; }
-      Jarvis.sfx?.play('heard');
+      Nova.sfx?.play('heard');
     } else if (m.type === 'state' && m.state === 'idle') {
       // Nothing was heard (or it was cancelled): no answer is coming for that talk.
       if (m.cancelled || !heardText) { waveTurn = false; if (notchOn() && !responding) N().close(); }
       // Heard, but no turn ever started (or it never ended): don't leave 'Thinking' up for good.
       // Only for this take: a newer one (talking again within the 20 s) keeps its capsule.
-      else if (notchOn()) { const take = listenTake; setTimeout(() => { if (take === listenTake && !responding && Jarvis.notch?.active) N().close(); }, 20000); }
+      else if (notchOn()) { const take = listenTake; setTimeout(() => { if (take === listenTake && !responding && Nova.notch?.active) N().close(); }, 20000); }
       heardText = false;
       listen?.close(); listen = null;
       if (heard) { const h = heard; setTimeout(() => { if (heard === h) { h.close(); heard = null; } }, 4000); }
@@ -511,38 +511,38 @@
     if (!held) return;
     const q = held.q; clearTimeout(held.t); held = null;
     dispatchEvent(new Event('resize')); // the screen's scale may differ even when its size doesn't
-    for (const m of q) window.__jarvisHost(m);
+    for (const m of q) window.__novaHost(m);
   };
-  window.__jarvisMoved = () => {
+  window.__novaMoved = () => {
     dropAutoListen();
     const a = getAgent();
     if (ask) finishAsk(null);
     endTalk(); listen?.close(); listen = null;
     if (a?.visible) a.hide({ instant: true });
-    Jarvis.notch?.close();
+    Nova.notch?.close();
     if (held) return;
     held = { q: [], t: setTimeout(flush, 150) };
     addEventListener('resize', () => requestAnimationFrame(() => requestAnimationFrame(flush)), { once: true });
   };
 
-  window.__jarvisHost = (m) => {
-    Jarvis.wake?.(); // the frame loop naps while the sidekick is hidden
-    if (m.kind === 'speech') { Jarvis.voiceOut?.handle(m); return; } // plays on, even while it changes screens
+  window.__novaHost = (m) => {
+    Nova.wake?.(); // the frame loop naps while the sidekick is hidden
+    if (m.kind === 'speech') { Nova.voiceOut?.handle(m); return; } // plays on, even while it changes screens
     if (held) { held.q.push(m); return; }
-    if (m.kind === 'notch') { if (Jarvis.notch) { Jarvis.notch.enabled = !!m.on; if (m.style) Jarvis.notch.style = m.style; if (!m.on) Jarvis.notch.close(); } return; }
-    if (m.kind === 'sound') { if (Jarvis.sfx) Jarvis.sfx.enabled = m.on; return; }
-    if (m.kind === 'size') { for (const t of Jarvis.tiles ?? []) t.creature.setForm?.(m.size); return; }
+    if (m.kind === 'notch') { if (Nova.notch) { Nova.notch.enabled = !!m.on; if (m.style) Nova.notch.style = m.style; if (!m.on) Nova.notch.close(); } return; }
+    if (m.kind === 'sound') { if (Nova.sfx) Nova.sfx.enabled = m.on; return; }
+    if (m.kind === 'size') { for (const t of Nova.tiles ?? []) t.creature.setForm?.(m.size); return; }
     if (m.kind === 'look') {
-      for (const t of Jarvis.tiles ?? []) t.creature.setLook?.(m.look);
-      field.setAttribute('aria-label', `Message for ${NAMES[m.look] ?? NAMES.jarvis}`);
-      if (Jarvis.notch) { Jarvis.notch.name = NAMES[m.look] ?? NAMES.jarvis; Jarvis.notch.look = m.look; }
+      for (const t of Nova.tiles ?? []) t.creature.setLook?.(m.look);
+      field.setAttribute('aria-label', `Message for ${NAMES[m.look] ?? NAMES.nova}`);
+      if (Nova.notch) { Nova.notch.name = NAMES[m.look] ?? NAMES.nova; Nova.notch.look = m.look; }
       return;
     }
     if (!getAgent()) return;
     if (m.kind === 'agents') {
-      // A launch flies out of the visible Jarvis (or from the cursor); the hatch, when there is one, wins.
+      // A launch flies out of the visible Nova (or from the cursor); the hatch, when there is one, wins.
       const a = getAgent();
-      Jarvis.agentHome?.event(m.e, { from: a.visible ? [a.pos.x, a.pos.y] : cursor });
+      Nova.agentHome?.event(m.e, { from: a.visible ? [a.pos.x, a.pos.y] : cursor });
       return;
     }
     if (m.kind === 'hands') {
@@ -550,7 +550,7 @@
       // step takes the real cursor; the Sidekick hops there in its cursor form instead of chasing the cursor.
       const hand = getAgent().hand;
       if (m.step) {
-        const [x, y, w, h] = m.step.bounds, o = Jarvis.origin ?? { x: 0, y: 0 }, px = x + w / 2 - o.x, py = y + h / 2 - o.y;
+        const [x, y, w, h] = m.step.bounds, o = Nova.origin ?? { x: 0, y: 0 }, px = x + w / 2 - o.x, py = y + h / 2 - o.y;
         // A spot on another display isn't this overlay's to show.
         if (px >= 0 && py >= 0 && px <= innerWidth && py <= innerHeight) { hand?.begin(); hand?.at(px, py); }
       } else if (m.borrow) hand?.begin();
@@ -566,7 +566,7 @@
       if (m.show || !a.visible) { if (a.show({ summoned: true })) a.act('wave'); }
       else {
         // Sent away mid-answer: it stops talking too, like Esc (#108).
-        if (responding || Jarvis.voiceOut?.playing()) { send({ type: 'menu', id: 'stop', via: 'hide' }); Jarvis.voiceOut?.stop(); }
+        if (responding || Nova.voiceOut?.playing()) { send({ type: 'menu', id: 'stop', via: 'hide' }); Nova.voiceOut?.stop(); }
         a.hide();
       }
       return;
@@ -577,19 +577,19 @@
     else if (m.kind === 'agent') onAgent(m.e);
     else if (m.kind === 'voice') onVoice(m);
     else if (m.kind === 'live') onLive(m);
-    else if (m.kind === 'list') Jarvis.ink?.reminders(m);
-    else if (m.kind === 'front_window') Jarvis.sidebar?.front(m);
+    else if (m.kind === 'list') Nova.ink?.reminders(m);
+    else if (m.kind === 'front_window') Nova.sidebar?.front(m);
   };
 
   // ---------- Esc ----------
   // While it's on screen, Esc stops an answer (and the voice), or sends it away when it's idle. The shell holds a
   // global Esc only meanwhile (other apps don't get Esc while it does), so this overlay says when it's up.
   // A drawing counts while it plays and while its marks are still on the screen (frames, loops: Esc is their only
-  // way out once Jarvis has gone). Cards left on screen have their own close button and don't hold Esc. The
+  // way out once Nova has gone). Cards left on screen have their own close button and don't hold Esc. The
   // reminders card does while it shows (it goes by itself in a few seconds).
   // A voice turn counts too: on macOS the sidekick steps away while the mic is on and until the answer shows.
   // So does a Live call, open or being made: Esc hangs it up, the same hang-up as a tap of the talk chord.
-  const up = () => !!(liveOn || getAgent()?.visible || Jarvis.notch?.active || ask || Jarvis.panel?.isOpen || Jarvis.ink?.playing || Jarvis.ink?.loose || Jarvis.ink?.reminding || hearing || waveTurn || Jarvis.voiceOut?.playing());
+  const up = () => !!(liveOn || getAgent()?.visible || Nova.notch?.active || ask || Nova.panel?.isOpen || Nova.ink?.playing || Nova.ink?.loose || Nova.ink?.reminding || hearing || waveTurn || Nova.voiceOut?.playing());
   function onEsc() {
     dropAutoListen();
     const a = getAgent();
@@ -597,12 +597,12 @@
     if (ask) { finishAsk(null); return; }
     if (liveOn) { send({ type: 'live_hangup', via: 'esc' }); return; }
     if (hearing) { hearing = false; send({ type: 'listen_cancel' }); return; }
-    if (responding || Jarvis.voiceOut?.playing()) { send({ type: 'menu', id: 'stop', via: 'esc' }); Jarvis.voiceOut?.stop(); return; }
+    if (responding || Nova.voiceOut?.playing()) { send({ type: 'menu', id: 'stop', via: 'esc' }); Nova.voiceOut?.stop(); return; }
     // A drawing on screen: Esc takes it all away (and the sidecar forgets its parts).
-    if (Jarvis.ink?.busy) { Jarvis.ink.clear({ all: true }); send({ type: 'ink_cleared' }); return; }
-    if (Jarvis.panel?.isOpen) Jarvis.panel.close();
+    if (Nova.ink?.busy) { Nova.ink.clear({ all: true }); send({ type: 'ink_cleared' }); return; }
+    if (Nova.panel?.isOpen) Nova.panel.close();
     endTalk(); listen?.close(); listen = null;
-    Jarvis.notch?.close();
+    Nova.notch?.close();
     if (a.visible) a.hide();
   }
   let escUp = null;

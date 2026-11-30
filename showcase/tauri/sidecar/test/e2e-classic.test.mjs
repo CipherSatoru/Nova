@@ -10,12 +10,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-e2e-classic-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'nova-e2e-classic-')));
 process.env.HOME = process.env.USERPROFILE = tmp;
-process.env.JARVIS_DATA_DIR = path.join(tmp, 'data');
-process.env.JARVIS_FAKE_AGENT = fileURLToPath(new URL('./fakeagent.mjs', import.meta.url));
+process.env.NOVA_DATA_DIR = path.join(tmp, 'data');
+process.env.NOVA_FAKE_AGENT = fileURLToPath(new URL('./fakeagent.mjs', import.meta.url));
 process.env.FAKE_LOG = path.join(tmp, 'fake-agent.log');
-process.env.JARVIS_BG = '1';
+process.env.NOVA_BG = '1';
 const HANDS_OK = ['darwin', 'win32'].includes(process.platform);
 
 // The fake hands helper (a .mjs runs on this Node): logs every call, and answers like the real one for one window.
@@ -42,7 +42,7 @@ if (a[0] === 'front') o = { ok: true, app: win.app, title: win.title };
 if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1], window: win, pixels: fs.existsSync(${JSON.stringify(canvasFile)} + '.skew') ? [800, 100] : [800, 600] }; }
 console.log(JSON.stringify(o));
 `);
-process.env.JARVIS_HANDS = handsFake;
+process.env.NOVA_HANDS = handsFake;
 const handsCalls = () => (fs.existsSync(handsLog) ? fs.readFileSync(handsLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 // A fake `open` (macOS) / `xdg-open` (Linux) first on PATH: links "open" into a log, never a real browser.
@@ -62,7 +62,7 @@ const { guardTools, LOOP_MESSAGE, STUCK_MESSAGE } = await import('../loopguard.m
 const brain = path.join(tmp, 'Brain');
 fs.mkdirSync(path.join(brain, '_raw'), { recursive: true });
 fs.mkdirSync(path.join(brain, '_context'), { recursive: true });
-fs.writeFileSync(path.join(brain, '_context', 'index.md'), '# Index\nJarvis ships v0.2.6 with the loop guard.\n');
+fs.writeFileSync(path.join(brain, '_context', 'index.md'), '# Index\nNova ships v0.2.6 with the loop guard.\n');
 fs.writeFileSync(path.join(brain, '_raw', 'call.md'), 'Raw transcript: Eric said the operator hands off from Live.\n');
 
 const ui = [];
@@ -106,8 +106,8 @@ await cp('CP-2 knowledge base: list, read, search and write notes; _raw read-onl
     ['write_file', { path: '_raw/new.md', content: 'new evidence' }],
   ]);
   assert.ok(r[0].ok && /_context\//.test(r[0].result) && /_raw\//.test(r[0].result), `lists the brain: ${r[0].result}`);
-  assert.equal(r[1].result, '# Index\nJarvis ships v0.2.6 with the loop guard.\n', 'reads a note relative to the brain');
-  assert.ok(r[2].ok && /index\.md:2:Jarvis ships v0\.2\.6 with the loop guard\./.test(r[2].result), `search finds the line: ${r[2].result}`);
+  assert.equal(r[1].result, '# Index\nNova ships v0.2.6 with the loop guard.\n', 'reads a note relative to the brain');
+  assert.ok(r[2].ok && /index\.md:2:Nova ships v0\.2\.6 with the loop guard\./.test(r[2].result), `search finds the line: ${r[2].result}`);
   assert.ok(r[3].ok, r[3].result);
   assert.equal(fs.readFileSync(path.join(brain, '_context', 'today.md'), 'utf8'), 'Ran the regression tests.', 'a new note lands in the brain');
   assert.match(r[4].result, /^Raw transcript/, '_raw/ can be read');
@@ -125,16 +125,16 @@ await cp('CP-2 knowledge base: list, read, search and write notes; _raw read-onl
 
 // 1b. A plain tool round trip: the real execute runs and its result is what the model gets back.
 await cp('CP-3 tool round trip: show_list and remember_commitment run and answer the model', async () => {
-  const r = await play([['show_list', {}], ['remember_commitment', { text: 'Record the Jarvis regression video', due: '2030-01-02T09:00' }]]);
+  const r = await play([['show_list', {}], ['remember_commitment', { text: 'Record the Nova regression video', due: '2030-01-02T09:00' }]]);
   assert.deepEqual(r.map((x) => x.ok), [true, true], JSON.stringify(r));
   assert.equal(r[0].result, 'The list is on screen.');
   assert.equal(shown.length, 1, 'show_list put the list on screen');
   assert.match(r[1].result, /^Saved as \S+, due .+\. I'll remind them when it is due\.$/);
-  assert.equal(committed.at(-1)?.text, 'Record the Jarvis regression video', 'the saved commitment reached the app');
+  assert.equal(committed.at(-1)?.text, 'Record the Nova regression video', 'the saved commitment reached the app');
 });
 
 // Regression (v0.2.10, Classic, 2026-11-27): YouTube Studio's reply box gave the helper no value to read back, the
-// typing went unchecked, Reply was clicked on an empty box and Jarvis said "I replied". The helper now says the typing
+// typing went unchecked, Reply was clicked on an empty box and Nova said "I replied". The helper now says the typing
 // is unconfirmed (hands/main.swift TYPED_UNCONFIRMED), and the result the model gets tells it to look before claiming it.
 if (HANDS_OK) await cp('CP-5b unconfirmed typing: act_in_app says to check the screen before saying it was sent', async () => {
   const swift = fs.readFileSync(new URL('../../src-tauri/hands/main.swift', import.meta.url), 'utf8');
@@ -216,7 +216,7 @@ const freshTools = ({ actions = true, goals = false } = {}) => {
 };
 const actsNow = () => handsCalls().filter((c) => c[0] === 'act').map((c) => JSON.parse(c[1]));
 if (HANDS_OK) {
-  fs.writeFileSync(path.join(brain, '_context', 'index.md'), '# Index\nJarvis ships v0.2.6 with the loop guard.\n- [[youtube]]: _context/youtube.md, Eric and his channel\n');
+  fs.writeFileSync(path.join(brain, '_context', 'index.md'), '# Index\nNova ships v0.2.6 with the loop guard.\n- [[youtube]]: _context/youtube.md, Eric and his channel\n');
   fs.writeFileSync(path.join(brain, '_context', 'youtube.md'), '# YouTube\nOwner: Eric Tech\nChannel name: Eric Tech | AI Builder\nChannel: https://www.youtube.com/@EricTech\n');
 }
 
@@ -394,8 +394,8 @@ await cp('CP-4 web: web_fetch blocks local addresses and reads a public page; we
   globalThis.fetch = async (url) => {
     const u = String(url);
     fetched.push(u);
-    if (/93\.184\.215\.14/.test(u)) return new Response('<html><head><title>Jarvis</title></head><body><h1>Jarvis notes</h1><p>The operator agent takes long tasks.</p></body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
-    return new Response('<html><body><div class="result"><h2><a class="result__a" href="https://example.com/jarvis-assistant">Jarvis desktop assistant release notes</a></h2><a class="result__snippet">Jarvis desktop assistant v0.2.6 adds a loop guard.</a></div></body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+    if (/93\.184\.215\.14/.test(u)) return new Response('<html><head><title>Nova</title></head><body><h1>Nova notes</h1><p>The operator agent takes long tasks.</p></body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+    return new Response('<html><body><div class="result"><h2><a class="result__a" href="https://example.com/nova-assistant">Nova desktop assistant release notes</a></h2><a class="result__snippet">Nova desktop assistant v0.2.6 adds a loop guard.</a></div></body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
   };
   try {
     const r = await play([
@@ -403,13 +403,13 @@ await cp('CP-4 web: web_fetch blocks local addresses and reads a public page; we
       ['web_fetch', { url: 'http://localhost/' }],
       ['web_fetch', { url: 'http://192.168.1.1/' }],
       ['web_fetch', { url: 'https://93.184.215.14/notes', prefer_llms_txt: false }],
-      ['web_search', { query: 'jarvis desktop assistant release notes' }],
+      ['web_search', { query: 'nova desktop assistant release notes' }],
     ]);
     for (const x of r.slice(0, 3)) assert.match(text(x.result), /Blocked|blocked|not allowed|private|local/i, `local address refused: ${text(x.result)}`);
     assert.ok(!fetched.some((u) => /127\.0\.0\.1|localhost|192\.168/.test(u)), `nothing local was fetched: ${fetched}`);
     assert.match(text(r[3].result), /The operator agent takes long tasks\./, `a public page is read: ${text(r[3].result).slice(0, 300)}`);
-    assert.match(text(r[4].result), /Jarvis desktop assistant release notes/, `search results: ${text(r[4].result).slice(0, 300)}`);
-    assert.match(text(r[4].result), /https:\/\/example\.com\/jarvis-assistant/);
+    assert.match(text(r[4].result), /Nova desktop assistant release notes/, `search results: ${text(r[4].result).slice(0, 300)}`);
+    assert.match(text(r[4].result), /https:\/\/example\.com\/nova-assistant/);
   } finally { globalThis.fetch = realFetch; }
 });
 

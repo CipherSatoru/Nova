@@ -1,9 +1,9 @@
 {
   "bundle": {
     "externalBin": [
-      "binaries/jarvis-voice",
-      "binaries/jarvis-hands",
-      "binaries/jarvis-node"
+      "binaries/nova-voice",
+      "binaries/nova-hands",
+      "binaries/nova-node"
     ],
     "macOS": {
       "dmg": {
@@ -22,7 +22,7 @@
         }
       },
       "hardenedRuntime": true,
-      "entitlements": "Jarvis.entitlements"
+      "entitlements": "Nova.entitlements"
     }
   }
 }

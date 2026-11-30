@@ -6,17 +6,17 @@
 #
 # Signing is optional. With the Apple secrets (APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, KEYCHAIN_PASSWORD, and
 # APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID for notarizing) the Mac builds are signed and notarized. Without them but with
-# MACOS_CERT_P12 and MACOS_CERT_PASSWORD (the "Jarvis Self-Signed" code-signing certificate, a base64 .p12) they're
+# MACOS_CERT_P12 and MACOS_CERT_PASSWORD (the "Nova Self-Signed" code-signing certificate, a base64 .p12) they're
 # signed with that certificate: not notarized, but the designated requirement names the certificate instead of each
 # build's cdhash, so Microphone, Screen Recording and Accessibility grants survive updates. With neither (forks) they're
 # ad-hoc signed. get.sh installs all three fine (curl downloads carry no quarantine flag). With TAURI_SIGNING_PRIVATE_KEY
 # and createUpdaterArtifacts on, each build also uploads a signed update bundle and the manifest job writes latest.json;
 # without them there's no latest.json.
 #
-# Asset names are stable (no version in them) so https://github.com/EricTechPro/jarvis/releases/latest/download/<name>
+# Asset names are stable (no version in them) so https://github.com/CipherSatoru/Nova/releases/latest/download/<name>
 # always points at the newest published release. get.sh and get.ps1 download these names:
-#   Jarvis-macos-arm64.dmg  Jarvis-macos-x64.dmg  Jarvis-windows-x64-setup.exe
-#   Jarvis-linux-x64.AppImage  Jarvis-linux-x64.deb  Jarvis-linux-x64.rpm
+#   Nova-macos-arm64.dmg  Nova-macos-x64.dmg  Nova-windows-x64-setup.exe
+#   Nova-linux-x64.AppImage  Nova-linux-x64.deb  Nova-linux-x64.rpm
 name: Release
 
 on:
@@ -51,9 +51,8 @@ jobs:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             bundles: appimage,deb,rpm
-            beta: true
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.beta == true }}
+    continue-on-error: false
     timeout-minutes: 60
     env:
       HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
@@ -126,7 +125,7 @@ jobs:
 
       # No Developer ID: the stable self-signed certificate into a throwaway keychain (removed at the end of the job).
       # It's untrusted, so `find-identity -v` hides it; it's found without -v and passed to Tauri by SHA-1, and Tauri
-      # signs the app and every helper in Contents/MacOS with it (hardened runtime, Jarvis.entitlements).
+      # signs the app and every helper in Contents/MacOS with it (hardened runtime, Nova.entitlements).
       - name: Import the self-signed signing certificate
         if: runner.os == 'macOS' && env.HAS_SELF_CERT == 'true'
         env:
@@ -144,9 +143,9 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$KC" >/dev/null
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/cert.p12"
-          ID=$(security find-identity -p codesigning "$KC" | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Jarvis Self-Signed".*/\1/p' | head -1)
-          [ -n "$ID" ] || { echo "::error::No \"Jarvis Self-Signed\" code-signing identity in MACOS_CERT_P12"; exit 1; }
-          echo "Signing with Jarvis Self-Signed ($ID)"
+          ID=$(security find-identity -p codesigning "$KC" | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Nova Self-Signed".*/\1/p' | head -1)
+          [ -n "$ID" ] || { echo "::error::No \"Nova Self-Signed\" code-signing identity in MACOS_CERT_P12"; exit 1; }
+          echo "Signing with Nova Self-Signed ($ID)"
           echo "APPLE_SIGNING_IDENTITY=$ID" >> "$GITHUB_ENV"
 
       # The Windows installer needs NSIS, which the bundler downloads from GitHub release links; those can time out
@@ -207,23 +206,23 @@ jobs:
           if (-not $setup) { throw 'No installer was built' }
           $p = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
           if ($p.ExitCode) { throw "The installer failed (exit code $($p.ExitCode))" }
-          $app = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Jarvis'), (Join-Path $env:ProgramFiles 'Jarvis') -Filter jarvis.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $app) { throw 'jarvis.exe is not where the installer puts it' }
+          $app = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Nova'), (Join-Path $env:ProgramFiles 'Nova') -Filter nova.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $app) { throw 'nova.exe is not where the installer puts it' }
           $dir = $app.DirectoryName
           "Installed in $dir"
-          $missing = @('jarvis-node.exe', 'jarvis-voice.exe', 'jarvis-hands.exe', 'sidecar/sidekick.mjs', 'msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') | Where-Object { -not (Test-Path (Join-Path $dir $_)) }
+          $missing = @('nova-node.exe', 'nova-voice.exe', 'nova-hands.exe', 'sidecar/sidekick.mjs', 'msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') | Where-Object { -not (Test-Path (Join-Path $dir $_)) }
           if ($missing) { throw "The installed app is missing: $($missing -join ', ')" }
-          & (Join-Path $dir 'jarvis-hands.exe') --self-test
+          & (Join-Path $dir 'nova-hands.exe') --self-test
           if ($LASTEXITCODE) { throw "The installed hands helper failed its self-test ($LASTEXITCODE)" }
-          $perms = & (Join-Path $dir 'jarvis-voice.exe') --perms
+          $perms = & (Join-Path $dir 'nova-voice.exe') --perms
           if (-not ($perms -match '"type":"perms"')) { throw "The installed voice helper didn't start: $perms" }
           # Voice off so the first run doesn't download the voice model.
-          $data = Join-Path $env:RUNNER_TEMP 'jarvis-installed'
+          $data = Join-Path $env:RUNNER_TEMP 'nova-installed'
           New-Item -ItemType Directory -Force $data | Out-Null
           Set-Content (Join-Path $data 'sidekick.json') '{"onboarded":true,"setupVersion":2,"voice":false}'
-          $env:JARVIS_DATA_DIR = $data
+          $env:NOVA_DATA_DIR = $data
           $run = Start-Process -FilePath $app.FullName -PassThru
-          $logs = Join-Path $data 'Jarvis/Data/logs' # the old-layout sidekick.json above moves in there first
+          $logs = Join-Path $data 'Nova/Data/logs' # the old-layout sidekick.json above moves in there first
           $started = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 1
@@ -233,10 +232,10 @@ jobs:
           $alive = -not $run.HasExited
           if ($alive) { taskkill /PID $run.Id /T /F | Out-Null }
           if (-not ($started -and $alive)) {
-            Get-Content (Join-Path $env:USERPROFILE 'Jarvis/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
-            throw "The installed Jarvis didn't start its sidecar (started: $started, still running: $alive)"
+            Get-Content (Join-Path $env:USERPROFILE 'Nova/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
+            throw "The installed Nova didn't start its sidecar (started: $started, still running: $alive)"
           }
-          "The installed Jarvis started its sidecar (pid $($run.Id))"
+          "The installed Nova started its sidecar (pid $($run.Id))"
 
       # Tauri notarizes the app inside; the DMG around it is a download of its own that macOS checks too.
       - name: Notarize the DMG
@@ -300,7 +299,7 @@ jobs:
           else
             TAG="v$VER"
           fi
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Jarvis $TAG" --generate-notes || true
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Nova $TAG" --generate-notes || true
           shopt -s nullglob
           B=src-tauri/target/${{ matrix.target }}/release/bundle
           case "${{ matrix.target }}" in
@@ -319,12 +318,12 @@ jobs:
             cp "$1" "$name"; files+=("$name")
             if [ -f "$1.sig" ]; then cp "$1.sig" "$name.sig"; files+=("$name.sig"); fi
           }
-          stage "Jarvis-$P.dmg" $B/dmg/*.dmg
-          stage "Jarvis-$P.app.tar.gz" $B/macos/*.app.tar.gz
-          stage "Jarvis-$P-setup.exe" $B/nsis/*-setup.exe
-          stage "Jarvis-$P.AppImage" $B/appimage/*.AppImage
-          stage "Jarvis-$P.deb" $B/deb/*.deb
-          stage "Jarvis-$P.rpm" $B/rpm/*.rpm
+          stage "Nova-$P.dmg" $B/dmg/*.dmg
+          stage "Nova-$P.app.tar.gz" $B/macos/*.app.tar.gz
+          stage "Nova-$P-setup.exe" $B/nsis/*-setup.exe
+          stage "Nova-$P.AppImage" $B/appimage/*.AppImage
+          stage "Nova-$P.deb" $B/deb/*.deb
+          stage "Nova-$P.rpm" $B/rpm/*.rpm
           [ ${#files[@]} -gt 0 ] || { echo "No installers were built"; exit 1; }
           printf 'Uploading %s\n' "${files[@]}"
           gh release upload "$TAG" "${files[@]}" --clobber
@@ -356,15 +355,15 @@ jobs:
             const api = Object.fromEntries(JSON.parse(fs.readFileSync("assets.json", "utf8")).assets.map((a) => [a.name, a.apiUrl]));
             const link = (f) => { if (!api[f]) throw new Error(`${f} is not on the release`); return api[f]; };
             const platforms = {
-              "darwin-aarch64": "Jarvis-macos-arm64.app.tar.gz",
-              "darwin-x86_64": "Jarvis-macos-x64.app.tar.gz",
-              "windows-x86_64": "Jarvis-windows-x64-setup.exe",
+              "darwin-aarch64": "Nova-macos-arm64.app.tar.gz",
+              "darwin-x86_64": "Nova-macos-x64.app.tar.gz",
+              "windows-x86_64": "Nova-windows-x64-setup.exe",
             };
             // The Linux beta leg may have failed: its AppImage is listed only when it and its signature are there.
-            const linux = "Jarvis-linux-x64.AppImage";
+            const linux = "Nova-linux-x64.AppImage";
             if (api[linux] && fs.existsSync("sigs/" + linux + ".sig")) platforms["linux-x86_64"] = linux;
             else console.log("No Linux AppImage on this release: latest.json leaves Linux out.");
-            const out = { version: VER, notes: `Jarvis ${VER}`, pub_date: new Date().toISOString(), platforms: {} };
+            const out = { version: VER, notes: `Nova ${VER}`, pub_date: new Date().toISOString(), platforms: {} };
             for (const [k, f] of Object.entries(platforms)) out.platforms[k] = { signature: sig(f + ".sig"), url: link(f) };
             fs.writeFileSync("latest.json", JSON.stringify(out, null, 2));
           '

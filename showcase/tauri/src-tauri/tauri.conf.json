@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Jarvis",
+  "productName": "Nova",
   "version": "0.2.12",
-  "identifier": "com.erictech.jarvis",
+  "identifier": "com.ciphersatoru.nova",
   "build": {
     "frontendDist": "../dist"
   },
@@ -32,7 +32,7 @@
     },
     "createUpdaterArtifacts": false,
     "externalBin": [
-      "binaries/jarvis-node"
+      "binaries/nova-node"
     ]
   }
 }

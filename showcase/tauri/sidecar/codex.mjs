@@ -16,7 +16,7 @@ import path from 'node:path';
 import { AgentStream } from '@kenkaiiii/gg-agent';
 import { createToolBridge } from './claudecode.mjs';
 
-export const MCP_SERVER = 'jarvis';
+export const MCP_SERVER = 'nova';
 // The models offered when this Codex can't say which ones the account has (codex-rs/models-manager/models.json,
 // visibility "list"), newest first. gpt-5.5 is left out: it's listed but not every account can use it.
 export const CODEX_MODELS = [
@@ -115,8 +115,8 @@ export function codexArgs({ model, cwd, mcp, threadId, write = false }) {
 // Our tools on a local socket, one MCP session per connection (the relay Codex starts).
 async function listenBridge(bridge) {
   let dir = null, where;
-  if (process.platform === 'win32') where = `\\\\.\\pipe\\jarvis-codex-${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
-  else { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-codex-')); where = path.join(dir, 'mcp.sock'); }
+  if (process.platform === 'win32') where = `\\\\.\\pipe\\nova-codex-${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
+  else { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-codex-')); where = path.join(dir, 'mcp.sock'); }
   const sockets = new Set();
   const server = net.createServer((sock) => {
     sockets.add(sock);

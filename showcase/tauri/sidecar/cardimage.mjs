@@ -10,11 +10,11 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 /** Where it goes: ~/Downloads, or the home folder where there isn't one. */
 export const imageDir = (home = os.homedir()) => (existsSync(path.join(home, 'Downloads')) ? path.join(home, 'Downloads') : home);
 
-/** A safe file name from a card's title and the time: "Jarvis – planets – 2026-11-12 15.04.09.png". */
+/** A safe file name from a card's title and the time: "Nova – planets – 2026-11-12 15.04.09.png". */
 export function imageName(title, at = new Date()) {
   const t = String(title ?? '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/^[\s.]+|[\s.]+$/g, '').replace(/\s+/g, ' ').slice(0, 40) || 'card';
   const p = (n) => String(n).padStart(2, '0');
-  return `Jarvis – ${t} – ${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())} ${p(at.getHours())}.${p(at.getMinutes())}.${p(at.getSeconds())}.png`;
+  return `Nova – ${t} – ${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())} ${p(at.getHours())}.${p(at.getMinutes())}.${p(at.getSeconds())}.png`;
 }
 
 /** Base64 PNG from the overlay → the saved file's path. Anything that isn't a PNG, or is too big, is refused. */

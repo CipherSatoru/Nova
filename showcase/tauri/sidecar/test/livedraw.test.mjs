@@ -45,7 +45,7 @@ const setup = ({ classicSpeak = () => false } = {}) => {
     },
   });
   call = createLiveCall({
-    makeBrain: async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools: made.tools, system: () => 'You are Jarvis.' }),
+    makeBrain: async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools: made.tools, system: () => 'You are Nova.' }),
     ui: (m) => overlay.push(m), send: noop, ask: async () => null, toClassic: noop,
     inkStarted: (id, seg) => made.ink.started(id, seg),
   });

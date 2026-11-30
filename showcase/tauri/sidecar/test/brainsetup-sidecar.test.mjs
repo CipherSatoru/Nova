@@ -14,8 +14,8 @@ const SIDEKICK = fileURLToPath(new URL('../sidekick.mjs', import.meta.url));
 
 function start(home) {
   const data = path.join(home, 'data');
-  const env = { ...process.env, HOME: home, USERPROFILE: home, JARVIS_DATA_DIR: data };
-  for (const k of Object.keys(env)) if (/_API_KEY$|^JARVIS_HANDS$|^JARVIS_AGENT$/.test(k)) delete env[k];
+  const env = { ...process.env, HOME: home, USERPROFILE: home, NOVA_DATA_DIR: data };
+  for (const k of Object.keys(env)) if (/_API_KEY$|^NOVA_HANDS$|^NOVA_AGENT$/.test(k)) delete env[k];
   const child = spawn(process.execPath, [SIDEKICK], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   const out = [], waiters = [];
   let buf = '', err = '';
@@ -41,7 +41,7 @@ function start(home) {
   const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
   return {
     send,
-    config: () => JSON.parse(fs.readFileSync(path.join(data, 'Jarvis', 'Data', 'settings.json'), 'utf8')),
+    config: () => JSON.parse(fs.readFileSync(path.join(data, 'Nova', 'Data', 'settings.json'), 'utf8')),
     async hello() { const from = out.length; send({ type: 'ob_hello' }); return (await next((m) => m.type === 'onboard' && m.msg?.kind === 'state', 'state', from)).msg; },
     // Sends one ob_brain and resolves with the guide's answer (kind 'brain').
     async brain(m) { const from = out.length; send({ type: 'ob_brain', ...m }); return (await next((x) => x.type === 'onboard' && x.msg?.kind === 'brain', 'brain reply', from)).msg; },
@@ -55,7 +55,7 @@ async function saved(s, pred, what) {
 }
 // The default folder's name comes from this account (brainname.test.mjs has the cases): "EricTech OS" on Eric's Mac.
 const NAME = brainName(accountNames({ user: os.userInfo().username }));
-const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-brainsetup-')));
+const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nova-brainsetup-')));
 const homes = [];
 
 try {
@@ -148,7 +148,7 @@ try {
     const home = tmp(); homes.push(home);
     const notes = path.join(home, 'Notes'), wiki = path.join(home, 'Documents', 'Wiki'), other = path.join(home, 'Other');
     for (const d of [notes, wiki, other]) fs.mkdirSync(d, { recursive: true });
-    const settings = path.join(home, 'data', 'Jarvis', 'Data', 'settings.json');
+    const settings = path.join(home, 'data', 'Nova', 'Data', 'settings.json');
     fs.mkdirSync(path.dirname(settings), { recursive: true });
     const layout = { root: notes, raw: '', context: wiki, research: '', projects: '', agents: '' };
     fs.writeFileSync(settings, JSON.stringify({ onboarded: true, secondBrain: layout }));

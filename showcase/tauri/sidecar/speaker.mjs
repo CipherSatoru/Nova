@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_VOICE, FISH_MODELS, FREE_MODEL, FishVoice, RATE, fishAccount } from './fish.mjs';
 import { StudioVoice, studioStatus } from './voicestudio.mjs';
+import { PocketVoice } from './pocketvoice.mjs';
 import { cueFeel } from './speech.mjs';
 import { GEMINI_DEFAULT_VOICE, GEMINI_MODEL, GEMINI_MODELS, GEMINI_PITCH, GEMINI_RATE, GeminiVoice, geminiAccount } from './gemini.mjs';
 
@@ -82,9 +83,10 @@ export function voiceProblemText(what, name) {
 }
 
 // beatStore: { read(name), write(name, data) }, where beats made here are kept between runs (none: made again each run).
-export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
+export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, PocketVoiceImpl = PocketVoice, pocketStatus = null, prewarmMs = PREWARM_MS,
   keepWarmMs = KEEP_WARM_MS, keepWarmIdleMs = KEEP_WARM_IDLE_MS, studioQuietMs = STUDIO_QUIET_MS, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
-  const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
+  const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account },
+    pocket: { id: 'pocket', name: 'Pocket TTS', local: true }, ...providers };
   let P = all.fish; // the service in use
   let key = null, voice = P.defaultVoice, pref = P.pick ?? P.models[0], model = pref, seq = 0, current = null, checking = null;
   // The pick and the cheaper ones after it (models run from priciest to free).
@@ -161,18 +163,23 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
 
   // VoiceStudio: on while picked (it needs no key); local is its last check ({ ok, reason, message, engine, voices, … }).
   let localOn = false, localVoice = null, local = null, studioMode = 'short';
+  // Which local engine is in use: 'voicestudio' or 'pocket'. Both stream PCM into the same player.
+  let localKind = 'voicestudio';
+  let pocketOpts = { mode: 'cloud', language: 'english', voice: 'jane', cacheDir: null };
   let lastReq = -Infinity, lastReply = -Infinity; // VoiceStudio: when its last request went out, and its last real reply
   let warmTimer = null, pinging = null; // the keep-warm schedule (null: off); the throwaway request in flight
   // Is VoiceStudio up, with a usable engine selected? Never throws; the answer is kept for the panel.
   async function checkLocal() {
-    const s = await localStatus().catch((e) => ({ ok: false, reason: 'offline', message: e.message }));
+    const ask = localKind === 'pocket' && pocketStatus ? pocketStatus : localStatus;
+    const s = await ask({ ...pocketOpts, voicePath: localVoice, dataDir: pocketOpts.dataDir }).catch((e) => ({ ok: false, reason: 'offline', message: e.message }));
     local = s;
-    log('voicestudio_status', { ok: s.ok, reason: s.reason, engine: s.engine });
+    log(localKind === 'pocket' ? 'pocket_status' : 'voicestudio_status', { ok: s.ok, reason: s.reason, engine: s.engine });
     return s;
   }
   // One throwaway request: a short word whose audio is thrown away and nothing is emitted. Best effort: it never
   // throws or logs, and it's skipped while a reply runs or another throwaway is still out.
   function ping() {
+    if (localKind === 'pocket') return false; // no throwaway generation: local inference costs seconds and downloads a model
     if (pinging || current) return false;
     lastReq = now();
     let v = null;
@@ -209,6 +216,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   // A reply in VoiceStudio: its socket opens now, one request per sentence, played as each streams in.
   function startLocal() {
     stopAll();
+    const pocket = localKind === 'pocket';
     lastReq = now(); keepWarm();
     const id = `s${++seq}`, said = [], t0 = Date.now();
     let heard = false, done = false, v = null;
@@ -226,23 +234,24 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
       end() { if (!done) v.end(); },
       abort() { if (done) return; done = true; v?.abort(); if (current === me) current = null; },
     };
-    v = new LocalVoiceImpl({
-      voice: localVoice,
+    const LocalImpl = pocket ? PocketVoiceImpl : LocalVoiceImpl;
+    v = new LocalImpl({
+      ...(pocket ? { ...pocketOpts, voicePath: localVoice, voice: localVoice } : { voice: localVoice }),
       onAudio: (pcm, rate) => {
         if (done) return;
-        if (!heard) { heard = true; log('speech_first_audio', { id, provider: 'voicestudio', ms: Date.now() - t0 }); if (local && !local.ok) checkLocal(); } // working again: refresh the panel's status
+        if (!heard) { heard = true; log('speech_first_audio', { id, provider: pocket ? 'pocket' : 'voicestudio', ms: Date.now() - t0 }); if (local && !local.ok) checkLocal(); } // working again: refresh the panel's status
         emit({ kind: 'speech', id, rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
       },
       onEnd: () => finish(true),
       onError: (err) => {
         if (done) return;
-        log('speech_error', { id, provider: 'voicestudio', heard: !!err.heard, reason: err.reason, message: err.message });
+        log('speech_error', { id, provider: pocket ? 'pocket' : 'voicestudio', heard: !!err.heard, reason: err.reason, message: err.message });
         if (err.reason) local = { ...(local ?? {}), ok: false, reason: err.reason, message: err.message };
-        if (!heard) onProblem({ provider: 'voicestudio', reason: err.reason ?? 'error', message: err.message });
+        if (!heard) onProblem({ provider: pocket ? 'pocket' : 'voicestudio', reason: err.reason ?? 'error', message: err.message });
         finish();
       },
     });
-    log('speech_start', { id, provider: 'voicestudio', voice: localVoice });
+    log('speech_start', { id, provider: pocket ? 'pocket' : 'voicestudio', voice: localVoice });
     v.open?.(); // opening costs a moment: do it while the model thinks
     current = me;
     return me;
@@ -253,7 +262,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   // closed after prewarmMs.
   function prewarm() {
     // VoiceStudio: its engine is woken with a throwaway word when the last request is old enough (and no reply runs).
-    if (localOn) { if (!current && now() - lastReq > studioQuietMs) ping(); return; }
+    if (localOn) { if (localKind !== 'pocket' && !current && now() - lastReq > studioQuietMs) ping(); return; }
     if (!key || P.id !== 'fish') return;
     const w = prewarmed;
     if (w && w.key === key && w.voice === voice && w.model === model && w.p === P && w.v.state !== 'done') return;
@@ -391,10 +400,10 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     setProvider(id) {
       const p = all[id];
       dropPrewarm(); // a socket opened for the old service is never used for the new one
-      if (id === 'voicestudio') {
-        if (localOn) return;
+      if (id === 'voicestudio' || id === 'pocket') {
+        if (localOn && localKind === id) return;
         if (key) stopAll();
-        localOn = true; key = null; checking = null; warming = null; beats = new Map();
+        localOn = true; localKind = id; key = null; checking = null; warming = null; beats = new Map();
         checkLocal();
         return;
       }
@@ -404,9 +413,9 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
       localOn = false; P = p; key = null; checking = null; warming = null; beats = new Map();
       voice = p.defaultVoice; pref = p.pick ?? p.models[0]; model = pref;
     },
-    get provider() { return localOn ? 'voicestudio' : P.id; },
+    get provider() { return localOn ? localKind : P.id; },
     // How the reply is cut for the SpeechText: VoiceStudio's first chunk is short and its spoken part is capped; others as before.
-    localOpts() { return localOn ? { early: true, cap: STUDIO_CAPS[studioMode] ?? 0 } : { early: false, cap: 0 }; },
+    localOpts() { return localOn ? { early: true, cap: localKind === 'pocket' ? 0 : (STUDIO_CAPS[studioMode] ?? 0) } : { early: false, cap: 0 }; },
     // How much VoiceStudio speaks of a reply: 'short', 'medium' or 'full' (anything else is ignored).
     setStudioSpeak(m) { if (Object.hasOwn(STUDIO_CAPS, m)) studioMode = m; },
     get studioSpeak() { return studioMode; },
@@ -415,6 +424,10 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     setLocalVoice(v) { localVoice = typeof v === 'string' && v ? v : null; },
     get localVoice() { return localVoice; },
     get local() { return local; },
+    get localKind() { return localKind; },
+    // Pocket TTS mode, language and model cache live in settings; the caller re-applies them after a change.
+    setPocketOptions(o = {}) { pocketOpts = { ...pocketOpts, ...o }; if (localKind === 'pocket') checkLocal(); },
+    get pocketOptions() { return pocketOpts; },
     checkLocal,
     get ready() { return beats.size + beatPhrases.filter((p) => !beats.has(p) && shipped()?.has(p)).length; },
     get model() { return model; },

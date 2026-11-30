@@ -1,8 +1,8 @@
 // Character looks for the sidekick: Sarah, Adrian, Rita X, Ultren and GlayOS. Each is a hologram
-// in the LED palette that fades out at the bottom like the JARVIS globe's projector, with a face that blinks,
+// in the LED palette that fades out at the bottom like the NOVA globe's projector, with a face that blinks,
 // follows the cursor, talks with the real voice level and acts out moods. Hair moves with the body: Sarah's long
 // hair sways, Adrian's quiff bounces, Rita's swept waves swing.
-// 10-dither.js calls in here when the look is one of these, as it does jarvis.js. Pure drawing: it composes a
+// 10-dither.js calls in here when the look is one of these, as it does nova.js. Pure drawing: it composes a
 // small grid of levels, then writes it through the kit's put.
 //
 // The bodies are pixel art, one per size (default, small, cursor). Rows are the left half up to and including
@@ -13,7 +13,7 @@
 // over is drawn over the face (Rita's glasses): [row, column, levels, mirrored too]. mouths replaces the shared
 // mouths for that size.
 (() => {
-  const R = window.Jarvis;
+  const R = window.Nova;
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const LV = { h: 1, H: 2, s: 3, S: 4, z: 2, c: 2, C: 1, k: 3, w: 4, t: 1, T: 2, 0: 0, 1: 1, 2: 2, 3: 3, 4: 4 };
   const SWING = new Set(['t', 'T']);

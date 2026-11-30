@@ -5,7 +5,7 @@
       "date": "2026-11-27",
       "items": [
         { "kind": "new", "title": "Talk slides in the repo", "text": "The DevFest Gemini Live Agents deck, as PDF and HTML, is in the repo's slides folder." },
-        { "kind": "improved", "title": "Steadier Linux checks", "text": "The Linux build check waits longer for Jarvis to appear on slow machines." }
+        { "kind": "improved", "title": "Steadier Linux checks", "text": "The Linux build check waits longer for Nova to appear on slow machines." }
       ]
     },
     {
@@ -54,7 +54,7 @@
         { "kind": "improved", "title": "Named after you", "text": "A new second brain is named after you, with OS on the end, like EricTech OS." },
         { "kind": "improved", "title": "Quicker new second brain", "text": "Create a New One now starts on your Desktop, with that name." },
         { "kind": "fixed", "title": "Setup keeps your folders", "text": "Running setup again on the same second brain keeps the folders you picked." },
-        { "kind": "new", "title": "Hey Jarvis in Live", "text": "With the wake word on, saying Hey Jarvis in Live opens a call, like a tap of the keys." },
+        { "kind": "new", "title": "Hey Nova in Live", "text": "With the wake word on, saying Hey Nova in Live opens a call, like a tap of the keys." },
         { "kind": "fixed", "title": "No stray thinking", "text": "Gemini's planning notes no longer show up or get read out before my answer." },
         { "kind": "fixed", "title": "Codex builders can write", "text": "A Codex Builder can now make files, in its own folder only." },
         { "kind": "fixed", "title": "Codex models that work", "text": "The Codex models offered are the ones your account can use." },
@@ -82,7 +82,7 @@
         { "kind": "fixed", "title": "Sees with actions off", "text": "With actions off, I can still look at your screen." },
         { "kind": "fixed", "title": "No more loops", "text": "If a step changes nothing three times, I stop and look instead of repeating it." },
         { "kind": "improved", "title": "Long app tasks handed off", "text": "In Live, long tasks across apps go to an operator agent while we keep talking." },
-        { "kind": "fixed", "title": "Clean updates", "text": "The installer now fully restarts Jarvis on update." }
+        { "kind": "fixed", "title": "Clean updates", "text": "The installer now fully restarts Nova on update." }
       ]
     },
     {
@@ -121,7 +121,7 @@
       "version": "0.2.1",
       "date": "2026-11-25",
       "items": [
-        { "kind": "improved", "title": "Roamie is now Jarvis", "text": "Roamie is now Jarvis everywhere; Anime Girl look removed." }
+        { "kind": "improved", "title": "Roamie is now Nova", "text": "Roamie is now Nova everywhere; Anime Girl look removed." }
       ]
     },
     {
@@ -235,7 +235,7 @@
         { "kind": "new", "title": "Mind map cards", "text": "Ask me for a mind map, then click a branch to open its points. Thanks LeoU29935!" },
         { "kind": "new", "title": "Moving arrows", "text": "Arrows and flow charts can show moving dots for things that travel. Thanks LeoU29935!" },
         { "kind": "new", "title": "Save a card as a picture", "text": "A new button on each card saves it as an image in Downloads. Thanks LeoU29935!" },
-        { "kind": "new", "title": "Your own wake word", "text": "On a Mac, wake me with your own name for me, like Hey Jarvis. Thanks LeoU29935!" },
+        { "kind": "new", "title": "Your own wake word", "text": "On a Mac, wake me with your own name for me, like Hey Nova. Thanks LeoU29935!" },
         { "kind": "new", "title": "Snooze by voice", "text": "When a reminder goes off, just say snooze 10 minutes. Thanks LeoU29935!" },
         { "kind": "new", "title": "Morning briefing", "text": "The first time you talk each day, I can start with what's due. Thanks LeoU29935!" },
         { "kind": "new", "title": "Focus mode", "text": "Say focus for 30 minutes and I'll nudge you if you drift off. Thanks LeoU29935!" },

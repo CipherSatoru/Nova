@@ -1,10 +1,12 @@
 {
   "voiceMode": "classic",
-  "provider": "gemini",
-  "model": "gemini-3.8-flash",
+  "provider": "hermes",
+  "model": "hermes",
   "voice": true,
   "replies": "voice",
-  "tts": "gemini",
+  "tts": "pocket",
+  "pocketMode": "cloud",
+  "pocketVoiceId": "jane",
   "allowActions": false,
   "secondBrain": { "root": "~/Notes" }
 }

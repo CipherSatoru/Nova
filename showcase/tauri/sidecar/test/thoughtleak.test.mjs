@@ -1,7 +1,7 @@
 // Gemini's reasoning summary arriving as reply text (Classic): "**Refining Communication**\n\n<planning prose>\n\n\n"
 // before the real answer, with no thought flag on the part, so gg-ai passes it on as text_delta. ThoughtFilter drops
 // that block at the start of a model turn, chunk by chunk as it streams; real bold text in answers stays.
-// The chunks are the ones recorded on Eric's Mac (_tmp/2026-11-26-jarvis-real-tests c2-kb.jsonl:60-64, c3-web.jsonl).
+// The chunks are the ones recorded on Eric's Mac (_tmp/2026-11-26-nova-real-tests c2-kb.jsonl:60-64, c3-web.jsonl).
 // Run: npm test
 import assert from 'node:assert/strict';
 import { ThoughtFilter } from '../reply.mjs';

@@ -1,4 +1,4 @@
-// A Live call as Jarvis runs it (livecall.mjs): the talk chord's tap opens and hangs up the call, the mic goes in,
+// A Live call as Nova runs it (livecall.mjs): the talk chord's tap opens and hangs up the call, the mic goes in,
 // her voice goes to the overlay's player, captions become bubbles, and a failure shows one card offering Classic.
 // The brain is the real livebrain.mjs; a fake Live transport plays Gemini's side. Run: npm test
 import assert from 'node:assert/strict';
@@ -34,7 +34,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   const t = fakeTransport();
   const uis = [], sends = [], asks = [], switched = [];
   const call = createLiveCall({
-    makeBrain: async (emit) => createLiveBrain({ emit, connect: t.connect, key, tools, system: () => 'You are Jarvis.' }),
+    makeBrain: async (emit) => createLiveBrain({ emit, connect: t.connect, key, tools, system: () => 'You are Nova.' }),
     ui: (m) => uis.push(m),
     send: (m) => sends.push(m),
     ask: async (opts) => { asks.push(opts); return answer; },
@@ -371,7 +371,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(src, /\.on\('close', \(\) => \{[^]{0,200}liveCall\.hangUp\('quit'\)/);
   assert.match(src, /type: 'voice_config',[^\n]*live: voiceModeOf\(config\) === 'live'/);
   assert.match(src, /m\.type === 'live_toggle'\) \{ if \(voiceModeOf\(config\) === 'live'\)/, 'a tap only calls in Live mode');
-  // "Hey Jarvis" in Live (wake word on): the helper reports live_wake, which opens a call like a tap when none is
+  // "Hey Nova" in Live (wake word on): the helper reports live_wake, which opens a call like a tap when none is
   // open (and her last words have played out: wakeOk), and is ignored during one (never a hang-up).
   assert.match(src, /m\.type === 'live_wake'\) \{ if \(voiceModeOf\(config\) === 'live' && liveCall\.wakeOk\(\)\) \{ interruptQuietly\('live'\); speech\.stop\(\); liveCall\.toggle\(\)/, 'the wake word opens a Live call, never hangs one up');
   const swift = fs.readFileSync(new URL('../../src-tauri/voice/main.swift', import.meta.url), 'utf8');
@@ -405,8 +405,8 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(src.slice(src.indexOf('const liveCall = createLiveCall(')), /^[^]{0,900}newTurn: startRequest,/, 'Live starts each turn through it');
 }
 
-{ // "Hey Jarvis" right after a hang-up doesn't open a new call while her last words may still be coming out of the
-  // speakers (the wake word hears her say "Jarvis"): wakeOk() stays false until her voice so far has had time to play
+{ // "Hey Nova" right after a hang-up doesn't open a new call while her last words may still be coming out of the
+  // speakers (the wake word hears her say "Nova"): wakeOk() stays false until her voice so far has had time to play
   // out, plus a moment. Before any call, and once that's over, a wake opens one.
   let t0 = 1_000_000;
   const { t, call } = setup({ now: () => t0 });
@@ -416,7 +416,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.equal(call.wakeOk(), false, 'a call is open');
   // Two seconds of her voice (24 kHz s16le mono: 96,000 bytes) arrive at once, as Gemini sends it ahead of playback.
   const pcm = Buffer.alloc(96_000).toString('base64');
-  t.calls[0].server({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: pcm } }] }, outputTranscription: { text: 'Very good, Jarvis signing off.' } } });
+  t.calls[0].server({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: pcm } }] }, outputTranscription: { text: 'Very good, Nova signing off.' } } });
   t0 += 200;
   await call.toggle(); // the hang-up
   assert.equal(call.open, false);

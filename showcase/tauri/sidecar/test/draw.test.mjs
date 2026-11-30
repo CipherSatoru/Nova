@@ -160,7 +160,7 @@ console.log('shape radius tests: passed');
   assert.deepEqual(q.trimCards(LIMITS.cardsShown), [], 'four cards: nothing to close');
   // The overlay closes them by the same number.
   const { readFileSync } = await import('node:fs');
-  assert.ok(readFileSync(new URL('../../../jarvis/ink.js', import.meta.url), 'utf8').includes(`const MAX_CARDS = ${LIMITS.cardsShown};`), 'the overlay and the sidecar agree on how many cards stay up');
+  assert.ok(readFileSync(new URL('../../../nova/ink.js', import.meta.url), 'utf8').includes(`const MAX_CARDS = ${LIMITS.cardsShown};`), 'the overlay and the sidecar agree on how many cards stay up');
   console.log('draw parts tests: passed');
 }
 
@@ -405,9 +405,9 @@ console.log('shape radius tests: passed');
 {
   const { readFileSync } = await import('node:fs');
   const { COUNTRIES } = await import('../countries.mjs');
-  const win = { Jarvis: {} };
-  new Function('window', readFileSync(new URL('../../../jarvis/world.js', import.meta.url), 'utf8'))(win);
-  const world = win.Jarvis.world;
+  const win = { Nova: {} };
+  new Function('window', readFileSync(new URL('../../../nova/world.js', import.meta.url), 'utf8'))(win);
+  const world = win.Nova.world;
   assert.deepEqual(world.countries.map((c) => c[0]), COUNTRIES.map((c) => c.n), 'world.js and countries.mjs list the same countries in the same order');
   assert.ok(world.countries.every(([, rings]) => rings.length && rings.every((r) => r.length >= 6 && r.length % 2 === 0)), 'every country has an outline');
   // Portugal's outline starts inside the box a map of it fits.

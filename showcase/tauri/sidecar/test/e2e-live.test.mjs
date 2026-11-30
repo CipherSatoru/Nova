@@ -13,10 +13,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-e2e-live-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'nova-e2e-live-')));
 process.env.HOME = process.env.USERPROFILE = tmp;
-process.env.JARVIS_DATA_DIR = path.join(tmp, 'data');
-process.env.JARVIS_FAKE_AGENT = fileURLToPath(new URL('./fakeagent.mjs', import.meta.url));
+process.env.NOVA_DATA_DIR = path.join(tmp, 'data');
+process.env.NOVA_FAKE_AGENT = fileURLToPath(new URL('./fakeagent.mjs', import.meta.url));
 process.env.FAKE_LOG = path.join(tmp, 'fake.log');
 const HANDS = ['darwin', 'win32'].includes(process.platform);
 
@@ -45,7 +45,7 @@ if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1
 console.log(JSON.stringify(o));
 `);
 fs.writeFileSync(callLog, '');
-process.env.JARVIS_HANDS = handsFake;
+process.env.NOVA_HANDS = handsFake;
 
 // No real network: every fetch is recorded and answered with an empty page.
 const fetched = [];
@@ -63,7 +63,7 @@ const { setVoiceMode, voiceModeOf } = await import('../voicemode.mjs');
 const brainDir = path.join(tmp, 'Brain');
 fs.mkdirSync(path.join(brainDir, '_raw'), { recursive: true });
 fs.mkdirSync(path.join(brainDir, '_context'), { recursive: true });
-fs.writeFileSync(path.join(brainDir, '_context', 'goals.md'), '# Goals\nShip Jarvis v0.2.6 by Friday.\n');
+fs.writeFileSync(path.join(brainDir, '_context', 'goals.md'), '# Goals\nShip Nova v0.2.6 by Friday.\n');
 fs.writeFileSync(path.join(brainDir, '_raw', 'call.txt'), 'raw evidence');
 fs.writeFileSync(path.join(brainDir, '_context', 'index.md'), '# Index\n- [[youtube]]: _context/youtube.md, the channel\n');
 fs.writeFileSync(path.join(brainDir, '_context', 'youtube.md'), '# YouTube\nOwner: Eric Tech\nChannel: https://www.youtube.com/@EricTech\n');
@@ -112,7 +112,7 @@ const connect = async (params) => {
 const config = { voiceMode: 'live' };
 const switched = [];
 liveCall = createLiveCall({
-  makeBrain: async (emit) => createLiveBrain({ emit, connect, key: 'k', tools, system: () => 'You are Jarvis.' }),
+  makeBrain: async (emit) => createLiveBrain({ emit, connect, key: 'k', tools, system: () => 'You are Nova.' }),
   ui: (m) => callUi.push(m), send: (m) => sends.push(m), ask: async () => null, toClassic: () => switched.push('classic'),
   inkStarted: (id, seg) => made.ink.started(id, seg),
 });
@@ -123,7 +123,7 @@ const until = async (fn, ms = 5000) => {
 const s = () => sessions.at(-1);
 const openCall = async () => { const before = sessions.length; await liveCall.toggle(); await until(() => sessions.length === before + 1); return s(); };
 let n = 0;
-// One tool call from "Gemini"; resolves with the response Jarvis sent back for it.
+// One tool call from "Gemini"; resolves with the response Nova sent back for it.
 const call = async (name, args, ms, sess = s()) => {
   const id = `c${++n}`;
   sess.server({ toolCall: { functionCalls: [{ id, name, args }] } });
@@ -180,7 +180,7 @@ await cp('CP-3 every core tool is declared to Live and a plain tool round-trips'
 });
 
 await cp('CP-2 second brain: read, list, search and write notes; _raw and secrets stay off limits', async () => {
-  assert.match((await call('read_file', { path: '_context/goals.md' })).output, /Ship Jarvis v0\.2\.6 by Friday/);
+  assert.match((await call('read_file', { path: '_context/goals.md' })).output, /Ship Nova v0\.2\.6 by Friday/);
   assert.match((await call('list_files', { dir: '.' })).output, /_context/);
   assert.match((await call('search_files', { dir: '.', pattern: 'v0\\.2\\.6' })).output, /goals\.md/);
   const w = await call('write_file', { path: '_context/todo.md', content: '- test Live' });
@@ -189,7 +189,7 @@ await cp('CP-2 second brain: read, list, search and write notes; _raw and secret
   // Shell commands start in the second brain too, so a relative path in run_command points at the same notes.
   const sh = await call('run_command', { command: process.platform === 'win32' ? 'type _context\\goals.md' : 'grep -n Friday _context/goals.md' });
   assert.equal(sh.error, undefined, sh.error);
-  assert.match(sh.output, /Ship Jarvis v0\.2\.6 by Friday/, 'run_command with a relative path reads the brain');
+  assert.match(sh.output, /Ship Nova v0\.2\.6 by Friday/, 'run_command with a relative path reads the brain');
   const raw = await call('write_file', { path: '_raw/call.txt', content: 'overwritten' });
   assert.ok(raw.error, 'writing into _raw is refused');
   assert.equal(fs.readFileSync(path.join(brainDir, '_raw', 'call.txt'), 'utf8'), 'raw evidence', '_raw is untouched');
@@ -206,7 +206,7 @@ await cp('CP-4 web_search answers the call; web_fetch blocks this computer and t
   assert.equal(fetched.length, before, 'nothing was fetched from localhost');
   const meta = await call('web_fetch', { url: 'http://169.254.169.254/latest/meta-data' });
   assert.match(JSON.stringify(meta), /blocked/i);
-  const q = await call('web_search', { query: 'Jarvis menu bar assistant' }, 15_000);
+  const q = await call('web_search', { query: 'Nova menu bar assistant' }, 15_000);
   assert.ok(q.output !== undefined || q.error !== undefined, 'web_search answers the Live call');
   assert.ok(fetched.every((u) => !/127\.0\.0\.1|localhost/.test(u)));
 });
@@ -390,7 +390,7 @@ if (HANDS) {
       return guardTools(t.tools, { goals: true, request: () => 1 });
     };
     const callOn = async (gt) => {
-      const lc = createLiveCall({ makeBrain: async (emit) => createLiveBrain({ emit, connect, key: 'k', tools: gt, system: () => 'You are Jarvis.' }), ui: () => {}, send: () => {}, ask: async () => null, toClassic: () => {}, inkStarted: () => {} });
+      const lc = createLiveCall({ makeBrain: async (emit) => createLiveBrain({ emit, connect, key: 'k', tools: gt, system: () => 'You are Nova.' }), ui: () => {}, send: () => {}, ask: async () => null, toClassic: () => {}, inkStarted: () => {} });
       const before = sessions.length;
       await lc.toggle();
       await until(() => sessions.length === before + 1);

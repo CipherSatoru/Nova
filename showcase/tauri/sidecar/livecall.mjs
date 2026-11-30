@@ -1,4 +1,4 @@
-// A Live call as Jarvis runs it: the glue between the Live brain (livebrain.mjs) and the rest of the app. A tap of the
+// A Live call as Nova runs it: the glue between the Live brain (livebrain.mjs) and the rest of the app. A tap of the
 // talk chord opens or hangs up the call (toggle), the helper's mic frames go in (pcm), her voice goes to the overlay's
 // player as speech chunks, cutting in stops it at once, captions become bubbles (yours in the listening bubble, hers
 // as a reply in the agent stream, the same one Classic uses), and the tool tags show as in Classic. A failure hangs up
@@ -15,7 +15,7 @@ const ERRORS = {
   network: "I couldn't reach Gemini Live. Check the internet, or switch to Classic.",
   dropped: 'The Live call dropped. Switch to Classic to keep talking?',
   mic: "I can't use the microphone for the Live call. Switch to Classic?",
-  mic_permission: "macOS isn't letting me use the microphone for the Live call. Turn on Jarvis in the Privacy settings I just opened, or switch to Classic.",
+  mic_permission: "macOS isn't letting me use the microphone for the Live call. Turn on Nova in the Privacy settings I just opened, or switch to Classic.",
 };
 export const liveErrorText = (reason) => ERRORS[reason] ?? ERRORS.dropped;
 export const SWITCH_TO_CLASSIC = 'Switch to Classic';
@@ -27,7 +27,7 @@ export const DRAW_HOLD_MS = 5000;
 // cancellation leaves some of her own voice in; too low and she cuts herself off, too high and she talks over him).
 export const CUT_IN = { rms: 0.04, holdMs: 150 };
 // After a hang-up the wake word waits until her voice sent so far has had time to play, plus this long, so her goodbye
-// ("Very good, Jarvis signing off") can't open a new call.
+// ("Very good, Nova signing off") can't open a new call.
 export const WAKE_SETTLE_MS = 1000;
 // A hung-up call gets a memory pass only when he said at least this many characters in it.
 export const MIN_LEARN_CHARS = 20;
@@ -62,13 +62,13 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   const held = new Map(); // id → { segs: [ui message], answered, timer }
   // The call's words, for the memory pass at hang-up. A caption is the whole turn so far; kept: how much of it is in
   // messages already (a tool call keeps his words up to it, so his turn comes before the tool it led to).
-  let messages = [], words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
+  let messages = [], words = { user: { text: '', kept: 0 }, nova: { text: '', kept: 0 } };
   const keep = (who) => {
     const w = words[who], t = w.text.slice(w.kept).trim();
     w.kept = w.text.length;
     if (t) messages.push(who === 'user' ? { role: 'user', content: t } : { role: 'assistant', content: [{ type: 'text', text: t }] });
   };
-  const keepAll = () => { keep('user'); keep('jarvis'); };
+  const keepAll = () => { keep('user'); keep('nova'); };
   const turnDone = (who) => { keep(who); words[who] = { text: '', kept: 0 }; };
   const release = (id, voiced) => {
     const h = held.get(id);
@@ -129,15 +129,15 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         if (speechId === e.id) speechId = null;
         return;
       case 'interrupted':
-        turnDone('jarvis'); // her half-said reply
+        turnDone('nova'); // her half-said reply
         flushDraws();
         ui({ kind: 'speech', stop: true });
         speechId = null;
         endTurn();
         return;
       case 'caption':
-        words[e.who === 'user' ? 'user' : 'jarvis'].text = e.text;
-        if (e.done) turnDone(e.who === 'user' ? 'user' : 'jarvis');
+        words[e.who === 'user' ? 'user' : 'nova'].text = e.text;
+        if (e.done) turnDone(e.who === 'user' ? 'user' : 'nova');
         if (e.who === 'user') stats.heard = Math.max(stats.heard, e.text.length);
         if (e.who === 'user') { if (!e.done) ui({ kind: 'live', heard: e.text }); return; }
         startTurn();
@@ -222,7 +222,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       opening = false;
       brain = b;
       stats = newStats();
-      messages = []; words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
+      messages = []; words = { user: { text: '', kept: 0 }, nova: { text: '', kept: 0 } };
       log('live_start', {});
       await b.start();
     },

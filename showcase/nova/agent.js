@@ -2,7 +2,7 @@
 // the card look (glass.js) over the LED body; talking, thinking and tools drive the pose, face and voice blips.
 // API: agent.say(text) / agent.think(text) return handles with append(), end() and a `closed` promise.
 (() => {
-  const R = window.Jarvis;
+  const R = window.Nova;
   const { clamp, lerp } = R;
 
   // ---------- dot-matrix glyphs: real font, supersampled, thresholded to two brightness levels ----------
@@ -715,7 +715,7 @@
         let f = fonts.get(st);
         if (!f) {
           const w = st & (md?.BOLD ?? 0) ? 700 : base, it = st & (md?.ITAL ?? 0) ? 'italic ' : '';
-          f = `${it}${w} ${fpx}px "Martian Mono", "Jarvis Arabic", Menlo, ui-monospace, monospace`; fonts.set(st, f);
+          f = `${it}${w} ${fpx}px "Martian Mono", "Nova Arabic", Menlo, ui-monospace, monospace`; fonts.set(st, f);
         }
         return f;
       };
@@ -1117,7 +1117,7 @@
       },
     };
     // The voice's feeling (voice-out.js feel()) on the face while it talks: the eyes (the kit's face moods), the brows
-    // and the mouth between words. Every look draws these its own way (JARVIS, with no face, by its heart and a tremor).
+    // and the mouth between words. Every look draws these its own way (NOVA, with no face, by its heart and a tremor).
     const FEEL = {
       joy: { face: 'happy', rest: 'grin' },
       laugh: { face: 'happy', brow: 'raised', rest: 'grin' },

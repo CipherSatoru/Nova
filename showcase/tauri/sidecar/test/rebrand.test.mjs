@@ -1,5 +1,5 @@
 // The sign-in pages a browser shows come from GG Coder's libraries and named GG Coder ("You're signed in to GG
-// Coder."). bundle.sh runs rebrand.mjs over the bundle so they say Jarvis, and fails the build when a page's words
+// Coder."). bundle.sh runs rebrand.mjs over the bundle so they say Nova, and fails the build when a page's words
 // are no longer there (a library update changed them), so it can't quietly go back. Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,10 +19,10 @@ const distJs = (pkg) => {
 // Each page's words are still in the libraries as installed (else the build would fail; this says why sooner).
 const libs = distJs('gg-core') + distJs('ggcoder');
 for (const [from] of REBRAND) assert.ok(libs.includes(from), `still in the library: ${from}`);
-assert.ok(REBRAND.some(([from, to]) => /signed in to GG Coder/.test(from) && /signed in to Jarvis\./.test(to)), 'the ChatGPT sign-in page');
-assert.ok(REBRAND.some(([from, to]) => /return to GG Coder/.test(from) && /return to Jarvis\./.test(to)), 'a connection\'s sign-in page');
+assert.ok(REBRAND.some(([from, to]) => /signed in to GG Coder/.test(from) && /signed in to Nova\./.test(to)), 'the ChatGPT sign-in page');
+assert.ok(REBRAND.some(([from, to]) => /return to GG Coder/.test(from) && /return to Nova\./.test(to)), 'a connection\'s sign-in page');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-rebrand-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-rebrand-'));
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 const a = path.join(tmp, 'a.mjs'), b = path.join(tmp, 'b.mjs');
 { // Every page is rebranded across the files, wherever it landed; the rest of the file is left as it was.

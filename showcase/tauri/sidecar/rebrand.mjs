@@ -1,4 +1,4 @@
-// The browser pages GG Coder's libraries show after a sign-in name GG Coder; in the shipped app they say Jarvis.
+// The browser pages GG Coder's libraries show after a sign-in name GG Coder; in the shipped app they say Nova.
 // bundle.sh runs this over the bundles after esbuild: `node rebrand.mjs <file>…`. Each page's words must be found in
 // one of the files, or the build fails (a library update changed them; update the pair here).
 // Only these pages: the rest of the library's wording, and about.mjs's "Sign-in is shared with GG Coder", stay.
@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 
 export const REBRAND = [
   // ChatGPT sign-in callback (@kenkaiiii/gg-core).
-  ["<h1>You're signed in to GG Coder.</h1>", "<h1>You're signed in to Jarvis.</h1>"],
+  ["<h1>You're signed in to GG Coder.</h1>", "<h1>You're signed in to Nova.</h1>"],
   // A connection's (MCP server's) OAuth callback (@kenkaiiii/ggcoder/mcp).
-  ['<p>You can close this tab and return to GG Coder.</p>', '<p>You can close this tab and return to Jarvis.</p>'],
+  ['<p>You can close this tab and return to GG Coder.</p>', '<p>You can close this tab and return to Nova.</p>'],
 ];
 
 /** Rebrands the pages in these files in place; throws naming any page found in none of them. */

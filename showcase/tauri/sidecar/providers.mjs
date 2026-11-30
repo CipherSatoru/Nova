@@ -6,7 +6,7 @@ import { AuthStorage, apiKeyStorageKeys, getModelsForProvider, providerStorageKe
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
-// Its folder (~/.gg) is made first: since data moved to ~/Jarvis nothing else makes it, and saving a key on a fresh
+// Its folder (~/.gg) is made first: since data moved to ~/Nova nothing else makes it, and saving a key on a fresh
 // install failed on the lock file beside auth.json (E30, #121, #123).
 export function openAuth(file) {
   const auth = new AuthStorage(file);
@@ -14,14 +14,14 @@ export function openAuth(file) {
   return auth;
 }
 
-/** Jarvis reads screenshots, so a model that can't see images is never offered, picked or kept. */
+/** Nova reads screenshots, so a model that can't see images is never offered, picked or kept. */
 export const seesImages = (provider, id) => !!getModelsForProvider(provider).find((m) => m.id === id)?.supportsImages;
 
 /** The first of `prefer` that can run, else the first runnable model. prefer starts with the one last picked on the
  * provider, so signing out and back in (or a model that's briefly unavailable) doesn't drop it for the fast one (#94). */
 export const fallbackModel = (prefer, canRun, runnable) => prefer.find((id) => id && canRun(id)) ?? runnable[0]?.id;
 
-/** Everywhere a provider's sign-in and keys are saved, so removing it from Jarvis leaves none behind. */
+/** Everywhere a provider's sign-in and keys are saved, so removing it from Nova leaves none behind. */
 export const accountKeys = (provider) => [...new Set([...providerStorageKeys(provider), ...apiKeyStorageKeys(provider)])];
 
 // Checked by hand: each opens the provider's own key page (or its console, where keys are made).

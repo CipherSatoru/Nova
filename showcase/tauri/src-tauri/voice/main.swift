@@ -1,4 +1,4 @@
-// Voice helper for Jarvis (macOS). Watches ⌃⌥, captures the mic and transcribes on-device with
+// Voice helper for Nova (macOS). Watches ⌃⌥, captures the mic and transcribes on-device with
 // Apple's SpeechAnalyzer (macOS 26+, works with Siri and Dictation off; SFSpeechRecognizer before that).
 // A session never ends while ⌃⌥ is held: it ends on release (push-to-talk), or for hands-free
 // (quick tap) on a pause or the next press-and-release. Hold ⌃⌥ = push-to-talk (release sends). Quick tap = hands-free
@@ -7,7 +7,7 @@
 // The highlight chord (default ⌃⌘) is its own key: while it's held, the mic listens as for a hold of ⌃⌥ and moving
 // the cursor draws on the screen (ink.swift); the circled area goes out with what was said. ⌃⌥ never draws.
 // While listening, a small voice-bar pill rides beside the cursor (wave.swift) instead of a transcript bubble.
-// With the wake word on, it also listens quietly for "Hey Jarvis" and starts a hands-free take on hearing it.
+// With the wake word on, it also listens quietly for "Hey Nova" and starts a hands-free take on hearing it.
 import AVFoundation
 import AppKit
 import CoreAudio
@@ -39,7 +39,7 @@ enum ClickTarget {
         }
         return false
     }
-    /// The roles under a point and its app (empty when it can't be read); nil for Jarvis' own windows.
+    /// The roles under a point and its app (empty when it can't be read); nil for Nova' own windows.
     static func at(_ p: CGPoint) -> (roles: [String], app: String)? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.25)
@@ -64,11 +64,11 @@ func log(_ s: String) {
     FileHandle.standardError.write(Data("[voice] \(s)\n".utf8))
 }
 
-// Wake lines carry the time, so a missed "Hey Jarvis" can be matched to when it was said.
+// Wake lines carry the time, so a missed "Hey Nova" can be matched to when it was said.
 private let clock: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f }()
 func wakeLog(_ s: String) { log("wake \(clock.string(from: Date())): \(s)") }
 
-let dryRun = ProcessInfo.processInfo.environment["JARVIS_VOICE_DRYRUN"] == "1"
+let dryRun = ProcessInfo.processInfo.environment["NOVA_VOICE_DRYRUN"] == "1"
 
 // --test-live <wav>: the recording stands in for the room, played in real time to whatever is listening (wake or a
 // take), with the wake word on and nothing muted. Runs the real paths end to end; exits 15 s after the recording ends.
@@ -200,7 +200,7 @@ final class AnalyzerRecognizer: Recognizer {
                 let tr = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
                 let a = SpeechAnalyzer(modules: [tr])
                 analyzer = a
-                // Lean toward the app's names, as contextualStrings does for the older recogniser ("Hey Jarvis").
+                // Lean toward the app's names, as contextualStrings does for the older recogniser ("Hey Nova").
                 let context = AnalysisContext()
                 context.contextualStrings[.general] = WakeWord.hints
                 try? await a.setContext(context)
@@ -474,19 +474,19 @@ final class AutoGain {
     }
 }
 
-// The wake phrase, "Hey Jarvis": a greeting, then the name, at the start of something said (the text's start or
-// after a sentence end). Near-misses the recogniser writes count too ("Jervis", "Jarvis's", "Jar vis").
+// The wake phrase, "Hey Nova": a greeting, then the name, at the start of something said (the text's start or
+// after a sentence end). Near-misses the recogniser writes count too ("Jervis", "Nova's", "Jar vis").
 // The name can be the user's own ("Hey Friday"); the greeting stays, so the name alone in a sentence never wakes it.
 enum WakeWord {
     static let greetings: Set<String> = ["hey", "hi", "hay", "heya", "hiya"]
-    static let defaultNames = ["jarvis"]
+    static let defaultNames = ["nova"]
     // Set and read on the main thread.
     private(set) static var names = defaultNames
-    /// The chosen name as a word for the recogniser's hints ("Friday"); nil for the default, Jarvis.
+    /// The chosen name as a word for the recogniser's hints ("Friday"); nil for the default, Nova.
     private(set) static var custom: String?
-    static var hints: [String] { ["Jarvis", "JARVIS"] + (custom.map { [$0] } ?? []) }
+    static var hints: [String] { ["Nova", "NOVA"] + (custom.map { [$0] } ?? []) }
 
-    /// Sets the name after the greeting; nil, "" or Jarvis goes back to Jarvis. Letters only, 4 to 20 of them;
+    /// Sets the name after the greeting; nil, "" or Nova goes back to Nova. Letters only, 4 to 20 of them;
     /// anything else is refused (returns false) and the name stays as it was.
     @discardableResult static func setName(_ raw: String?) -> Bool {
         let w = (raw ?? "").lowercased().filter { $0.isLetter }
@@ -498,14 +498,14 @@ enum WakeWord {
     }
 
     /// Whether a heard word (within the allowed edits) is shaped like the name: the same first letter, and at most
-    /// one letter short. The default, Jarvis, follows the same rule as a name of the user's own.
+    /// one letter short. The default, Nova, follows the same rule as a name of the user's own.
     static func plausible(_ heard: String) -> Bool {
         guard let n = names.first else { return false }
         return heard.first == n.first && heard.count >= n.count - 1
     }
 
     /// Edits allowed for the next word, and one fewer for two words joined ("Jar vis"). A short name must be heard
-    /// exactly ("Nova" mustn't take "Nora"); 6 or 7 letters (Jarvis) allow one edit, longer ones two.
+    /// exactly ("Nova" mustn't take "Nora"); 6 or 7 letters (Nova) allow one edit, longer ones two.
     static var allowedEdits: Int {
         let n = names.first?.count ?? 0
         return n >= 8 ? 2 : n >= 6 ? 1 : 0
@@ -532,7 +532,7 @@ enum WakeWord {
             let before = text[(i == 0 ? text.startIndex : words[i - 1].range.upperBound) ..< w.range.lowerBound]
             // Up to two stray words may come first ("um", "okay", a cough heard as "the"); live text rarely has a full stop.
             let atStart = i <= 2 || before.contains(where: { ".?!".contains($0) })
-            // Only spaces or a comma between greeting and name ("Hey, Jarvis").
+            // Only spaces or a comma between greeting and name ("Hey, Nova").
             guard text[w.range.upperBound ..< words[i + 1].range.lowerBound].allSatisfy({ $0 == " " || $0 == "," }) else { continue }
             var candidates = [(words[i + 1].word, words[i + 1].range.upperBound, allowedEdits)]
             // Split in two ("Jar vis"): joined, it must be a closer match.
@@ -554,7 +554,7 @@ enum WakeWord {
         return (nil, closest, nil)
     }
 
-    /// Lowercased words without apostrophes ("Jarvis's" -> "jarviss"), with where each sits in the text.
+    /// Lowercased words without apostrophes ("Nova's" -> "novas"), with where each sits in the text.
     static func tokens(_ text: String) -> [(word: String, range: Range<String.Index>)] {
         var out: [(word: String, range: Range<String.Index>)] = []
         var start: String.Index?
@@ -590,7 +590,7 @@ enum WakeWord {
 }
 
 final class Voice {
-    // wake: listening quietly for "Hey Jarvis" (no pill, nothing muted); hearing it turns into a hands-free take.
+    // wake: listening quietly for "Hey Nova" (no pill, nothing muted); hearing it turns into a hands-free take.
     enum Phase { case idle, wake, armed, holding, handsFree, finishing }
 
     private var phase = Phase.idle
@@ -615,10 +615,10 @@ final class Voice {
     private var finishTimer: Timer?
     private let feed = Feed()
     private var configObserver: NSObjectProtocol?
-    // Wake word: on in settings; held off while Jarvis answers and speaks; resting just after a take.
+    // Wake word: on in settings; held off while Nova answers and speaks; resting just after a take.
     private var wakeOn = false
     var wakeHold = false {
-        didSet { if wakeOn && wakeHold != oldValue { wakeLog(wakeHold ? "paused while Jarvis answers" : "resumed") } }
+        didSet { if wakeOn && wakeHold != oldValue { wakeLog(wakeHold ? "paused while Nova answers" : "resumed") } }
     }
     private var wakeLoud = 0.0, wakeLevelAt = 0.0 // seconds loud enough to be speech in this wake window
     private var wakeCooldownUntil = 0.0, wakeRetryAt = 0.0, wakeAt = 0.0
@@ -849,7 +849,7 @@ final class Voice {
     // whether it's on something that does something, so the drawing goes with the screen it was about. A global
     // monitor, not the button state, so a tap-to-click (shorter than a frame) isn't missed.
     private var clickMonitor: Any?
-    private let clickQueue = DispatchQueue(label: "jarvis.voice.clicks")
+    private let clickQueue = DispatchQueue(label: "nova.voice.clicks")
     var watchClicks = false {
         didSet {
             guard watchClicks != oldValue else { return }
@@ -906,9 +906,9 @@ final class Voice {
             else if wakeAllowed(now) { startWake(now) }
         case .wake:
             if let c = started { stopWake(); arm(now, highlight: c == .highlight); return }
-            if !wakeOn || wakeHold { stopWake(); return } // while Jarvis answers, the mic stays open but unheard
+            if !wakeOn || wakeHold { stopWake(); return } // while Nova answers, the mic stays open but unheard
             let paused = !wakeText.isEmpty && now - heardAt > Self.wakePause && now - voiceAt > Self.wakePause / 2
-            // The 30 s refresh waits for a quiet moment, so it can't split "Hey" from "Jarvis".
+            // The 30 s refresh waits for a quiet moment, so it can't split "Hey" from "Nova".
             let quiet = now - voiceAt > Self.wakePause / 2 && now - heardAt > Self.wakePause
             if paused || (now - wakeAt > Self.wakeRecycle && quiet) || now - wakeAt > Self.wakeRecycle * 2 { recycleWake(now) }
         case .armed:
@@ -980,8 +980,8 @@ final class Voice {
         // The drawing layer first (highlight only): starting the mic below holds this thread for a moment (longer
         // with Bluetooth), and a drag begun in that moment would otherwise land in the app underneath.
         if highlight { ink.setArmed(true) }
-        // JARVIS_VOICE_DRYRUN_TEXT: what a dry run "hears", to test what goes out with the words (like pen marks).
-        if dryRun { best = ProcessInfo.processInfo.environment["JARVIS_VOICE_DRYRUN_TEXT"] ?? ""; return }
+        // NOVA_VOICE_DRYRUN_TEXT: what a dry run "hears", to test what goes out with the words (like pen marks).
+        if dryRun { best = ProcessInfo.processInfo.environment["NOVA_VOICE_DRYRUN_TEXT"] ?? ""; return }
         if liveMode { return } // the call's mic is opened by live_capture, not by the chord
         // Already allowed: start the mic now so the first word isn't lost. Otherwise wait until
         // the press is clearly a talk (hold or tap), so shortcuts like ⌃⌥S never trigger a prompt.
@@ -1402,7 +1402,7 @@ final class Voice {
 
 // ---------- one-shot permission modes (used by the setup guide) ----------
 // --perms prints the current state; --request <mic|speech|screen> asks, then prints the state.
-// Run as a child of Jarvis, so macOS attributes the prompts and grants to Jarvis.
+// Run as a child of Nova, so macOS attributes the prompts and grants to Nova.
 func permStatus() -> [String: Any] {
     func av(_ s: AVAuthorizationStatus) -> String { s == .authorized ? "granted" : s == .notDetermined ? "unknown" : "denied" }
     func sp(_ s: SFSpeechRecognizerAuthorizationStatus) -> String { s == .authorized ? "granted" : s == .notDetermined ? "unknown" : "denied" }
@@ -1449,32 +1449,32 @@ if args.contains("--test-wake") {
         print("\(got == want ? "ok" : "FAIL") \"\(text)\" -> \(got.map { "\"\($0)\"" } ?? "no wake")")
         if got != want { bad += 1 }
     }
-    check("Hey Jarvis", "")
-    check("Hey Jarvis, open Safari.", "open Safari.")
-    check("hey jarvis open safari", "open safari")
-    check("Hey, Jarvis.", "")
-    check("Hi Jarvis what time is it?", "what time is it?")
+    check("Hey Nova", "")
+    check("Hey Nova, open Safari.", "open Safari.")
+    check("hey nova open safari", "open safari")
+    check("Hey, Nova.", "")
+    check("Hi Nova what time is it?", "what time is it?")
     check("Hey Jervis, open Notes", "open Notes")
-    check("Hey Jarvis's, open Notes", "open Notes")
+    check("Hey Nova's, open Notes", "open Notes")
     check("Hey Jarvi", "")
     check("Hey Jar vis, hello", "hello")
     check("Hey Jars", nil) // two edits away
-    check("That's it. Hey Jarvis, open Mail", "open Mail")
-    check("HEY JARVIS! What's on today?", "What's on today?")
-    check("Hey Jarvis\u{2019} open notes", "open notes")
+    check("That's it. Hey Nova, open Mail", "open Mail")
+    check("HEY NOVA! What's on today?", "What's on today?")
+    check("Hey Nova\u{2019} open notes", "open notes")
     check("Hey Travis", nil)
     check("Hey Service", nil)
     check("Hey Harvey", nil)
     check("Hey jars is ready", nil)
-    check("Jarvis is great", nil)
-    check("I told him hey Jarvis", nil)
-    check("Um hey Jarvis, open Mail", "open Mail")
-    check("Okay, hi Jarvis", "")
+    check("Nova is great", nil)
+    check("I told him hey Nova", nil)
+    check("Um hey Nova, open Mail", "open Mail")
+    check("Okay, hi Nova", "")
     check("The hey Jervis what time is it", "what time is it")
-    check("So I said hey Jarvis", nil)
+    check("So I said hey Nova", nil)
     check("Hey there", nil)
     check("Hey", nil)
-    check("Hey. Jarvis", nil)
+    check("Hey. Nova", nil)
     check("", nil)
     // A later reading of the take that no longer matches the phrase: its words still come off.
     func dropped(_ n: Int, _ text: String, _ want: String) { let got = WakeWord.dropping(n, from: text); print("\(got == want ? "ok" : "FAIL") drop \(n) \"\(text)\" -> \"\(got)\""); if got != want { bad += 1 } }
@@ -1493,16 +1493,16 @@ if args.contains("--test-wake") {
     check("Hey Fryday, open Notes", "open Notes")
     check("Hey Fri day, hello", "hello")
     check("Hey Monday", nil)
-    check("Hey Jarvis", nil)
+    check("Hey Nova", nil)
     check("Friday is great", nil)
     check("I told him hey Friday", nil)
     named(true, "Nova")
     check("Hey Nova, play music", "play music")
     check("Hey Nora", nil) // a short name must be heard exactly
-    named(true, "Jarvis") // the default's own name: back to the default
-    check("Hey Jarvis, open Mail", "open Mail")
+    named(true, "Nova") // the default's own name: back to the default
+    check("Hey Nova, open Mail", "open Mail")
     named(true, "")
-    check("Hey Jarvis, open Mail", "open Mail")
+    check("Hey Nova, open Mail", "open Mail")
     check("Hey Friday", nil)
     exit(bad == 0 ? 0 : 1)
 }
@@ -1754,11 +1754,11 @@ Thread.detachNewThread {
         // The listening pill beside the cursor: off while the notch capsule shows it instead.
         case "pill": if let on = msg["on"] as? Bool { DispatchQueue.main.async { voice.wave.off = !on; if !on { voice.wave.hide() } } }
         case "wake": if let on = msg["on"] as? Bool { DispatchQueue.main.async { voice.setWake(on) } }
-        // The name after "Hey" (empty: Jarvis). Only whether it's custom is logged, never the word.
+        // The name after "Hey" (empty: Nova). Only whether it's custom is logged, never the word.
         case "wake_name":
             let word = msg["word"] as? String ?? ""
-            DispatchQueue.main.async { log(WakeWord.setName(word) ? "wake name: \(WakeWord.custom == nil ? "Jarvis" : "custom")" : "wake name refused") }
-        // Jarvis is answering or speaking: don't listen for the phrase (it mustn't wake itself).
+            DispatchQueue.main.async { log(WakeWord.setName(word) ? "wake name: \(WakeWord.custom == nil ? "Nova" : "custom")" : "wake name refused") }
+        // Nova is answering or speaking: don't listen for the phrase (it mustn't wake itself).
         case "wake_hold": let on = msg["on"] as? Bool == true; DispatchQueue.main.async { voice.wakeHold = on }
         case "mute": if let on = msg["on"] as? Bool { DispatchQueue.main.async { OutputMute.enabled = on; if !on { OutputMute.end() } } }
         // The speech language for takes: a locale id such as "ar-SA", or "auto" / "" for the Mac's own languages.
@@ -1774,7 +1774,7 @@ Thread.detachNewThread {
         default: break
         }
     }
-    // Jarvis quit: never leave the Mac muted.
+    // Nova quit: never leave the Mac muted.
     DispatchQueue.main.sync { OutputMute.end() }
     exit(0)
 }

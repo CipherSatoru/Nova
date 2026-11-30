@@ -9,7 +9,7 @@ import { EventEmitter } from 'node:events';
 
 const HANDS_OS = ['darwin', 'win32'].includes(process.platform);
 // Inside HOME (npm test gives each file a temp HOME): write_file only writes under the home folder.
-const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'jarvis-regress-unit-')));
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'nova-regress-unit-')));
 const log = path.join(dir, 'calls.jsonl'), fake = path.join(dir, 'hands.mjs');
 // The fake hands helper: records every call, answers act/ui/capture/windows like the real helpers do.
 fs.writeFileSync(fake, `import fs from 'node:fs'; const a = process.argv.slice(2);
@@ -23,7 +23,7 @@ if (a[0] === 'front') o = { ok: true, app: win.app, title: win.title };
 if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1], window: win, pixels: [800, 600] }; }
 console.log(JSON.stringify(o));
 `);
-process.env.JARVIS_HANDS = fake;
+process.env.NOVA_HANDS = fake;
 const { createTools, guardFetch, sideSearchFor } = await import('../tools.mjs');
 const { guardTools, LOOP_MESSAGE } = await import('../loopguard.mjs');
 const { checkFetch, checkRead, checkWrite, checkOpen, checkLink, inReadOnly, READ_ONLY_REASON, BLOCK } = await import('../safety.mjs');
@@ -181,7 +181,7 @@ else {
 
 // ---------- CP-8 Subagents: send_agent and the operator type, with a fake fork ----------
 {
-  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-regress-agents-')));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'nova-regress-agents-')));
   const children = [];
   const fork = () => { const c = new EventEmitter(); Object.assign(c, { sent: [], connected: true, send(m) { c.sent.push(m); }, kill() { c.emit('close', null, 'SIGTERM'); } }); children.push(c); return c; };
   let allow = true;
@@ -191,7 +191,7 @@ else {
   };
   const openRule = (p, h, o) => checkOpen(String(p).replace(home, '/Users/ken'), '/Users/ken', o);
   const events = [];
-  const mgr = createAgents({ fork, ui: (m) => events.push(m), config, root: path.join(home, 'Jarvis'), userName: 'Ken', runner: '/x/agentrun.mjs', safety: { checkRead, checkWrite, checkOpen: openRule, checkLink }, home, now: () => 1 });
+  const mgr = createAgents({ fork, ui: (m) => events.push(m), config, root: path.join(home, 'Nova'), userName: 'Ken', runner: '/x/agentrun.mjs', safety: { checkRead, checkWrite, checkOpen: openRule, checkLink }, home, now: () => 1 });
   const send = mgr.tools.find((t) => t.name === 'send_agent');
   assert.ok(send, 'CP-8 send_agent is a chat tool');
 

@@ -2,7 +2,7 @@
 // passes its own --self-test. That self-test holds the helper's pure checks, among them two regressions from the
 // v0.2.10 Classic session (2026-11-27): a page's "…" (U+2026) and the three dots a model writes are the same label
 // (fill "Add a reply..." failed with no_field), and typing into a field with no value to read back is unconfirmed,
-// never plain success (an empty YouTube reply box was submitted and Jarvis said "I replied"). Without a Swift
+// never plain success (an empty YouTube reply box was submitted and Nova said "I replied"). Without a Swift
 // toolchain (Linux, Windows CI) the source is checked instead. Run: npm test
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -23,8 +23,8 @@ if (process.platform !== 'darwin' || spawnSync('swiftc', ['--version']).status !
 } else {
   const shared = fs.readdirSync(path.join(root, 'shared')).filter((f) => f.endsWith('.swift')).sort().map((f) => path.join(root, 'shared', f));
   const extra = fs.readdirSync(path.join(root, 'hands')).filter((f) => f.endsWith('.swift') && f !== 'main.swift').sort().map((f) => path.join(root, 'hands', f));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-hands-'));
-  const bin = path.join(dir, 'jarvis-hands');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-hands-'));
+  const bin = path.join(dir, 'nova-hands');
   const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
   try {
     const c = spawnSync('swiftc', ['-swift-version', '5', '-target', `${arch}-apple-macos11.0`, '-Xlinker', '-weak_framework', '-Xlinker', 'ScreenCaptureKit', '-o', bin, main, ...extra, ...shared], { encoding: 'utf8' });

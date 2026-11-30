@@ -1,11 +1,11 @@
 [package]
-name = "jarvis"
+name = "nova"
 version = "0.2.12"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "Jarvis: an AI desktop companion (based on Roamies)"
-repository = "https://github.com/EricTechPro/jarvis"
-homepage = "https://github.com/EricTechPro/jarvis"
+description = "Nova: an AI desktop companion (based on Roamies)"
+repository = "https://github.com/CipherSatoru/Nova"
+homepage = "https://github.com/CipherSatoru/Nova"
 
 [build-dependencies]
 tauri-build = { version = "=2.7.6", features = [] }

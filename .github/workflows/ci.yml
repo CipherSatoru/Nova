@@ -74,18 +74,18 @@ jobs:
       - name: Test the macOS voice helper
         if: runner.os == 'macOS'
         run: |
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-gain
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-wake
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-snap
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-clicks
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-chord
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-mics
-          src-tauri/binaries/jarvis-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-livemic
+          src-tauri/binaries/nova-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-gain
+          src-tauri/binaries/nova-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-wake
+          src-tauri/binaries/nova-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-snap
+          src-tauri/binaries/nova-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-clicks
+          src-tauri/binaries/nova-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-chord
+          src-tauri/binaries/nova-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-mics
+          src-tauri/binaries/nova-voice-"$(rustc -vV | sed -n 's/^host: //p')" --test-livemic
 
       - name: Test the macOS hands helper
         if: runner.os == 'macOS'
         run: |
-          src-tauri/binaries/jarvis-hands-"$(rustc -vV | sed -n 's/^host: //p')" --self-test
+          src-tauri/binaries/nova-hands-"$(rustc -vV | sed -n 's/^host: //p')" --self-test
 
       # The shell's own checks (second-launch flags; on Linux the session, click areas, autostart and screenshots).
       - name: Test the app shell
@@ -109,39 +109,39 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           cargo test --release --locked --manifest-path src-tauri/hands-win/Cargo.toml --target x86_64-pc-windows-msvc
-          src-tauri/binaries/jarvis-hands-x86_64-pc-windows-msvc.exe --self-test
+          src-tauri/binaries/nova-hands-x86_64-pc-windows-msvc.exe --self-test
 
       # The real helper against a real app (Notepad): list, locate, capture, read, fill, read back, OCR (skipped with a
       # reason when the runner has no OCR language) and refusing a terminal.
       - name: Smoke test the Windows hands helper
         if: runner.os == 'Windows'
-        run: src-tauri/binaries/jarvis-hands-x86_64-pc-windows-msvc.exe --smoke
+        run: src-tauri/binaries/nova-hands-x86_64-pc-windows-msvc.exe --smoke
 
-      # The debug app starts under a virtual X screen, moves the old-layout sidekick.json into Jarvis/Data, starts its
-      # sidecar (its "start" log line, in Jarvis/Data/logs) and keeps running; a
+      # The debug app starts under a virtual X screen, moves the old-layout sidekick.json into Nova/Data, starts its
+      # sidecar (its "start" log line, in Nova/Data/logs) and keeps running; a
       # second launch with --summon reaches it (single instance over D-Bus) and the overlay reports its click areas.
       - name: Smoke test the Linux app
         if: runner.os == 'Linux'
         run: |
           cat > "$RUNNER_TEMP/smoke.sh" <<'SH'
           set -u
-          export JARVIS_DATA_DIR="$RUNNER_TEMP/jarvis-data" JARVIS_TRACE=1
-          mkdir -p "$JARVIS_DATA_DIR"
-          echo '{"onboarded":true,"setupVersion":2,"voice":false}' > "$JARVIS_DATA_DIR/sidekick.json"
-          src-tauri/target/debug/jarvis > "$RUNNER_TEMP/app.log" 2>&1 &
+          export NOVA_DATA_DIR="$RUNNER_TEMP/nova-data" NOVA_TRACE=1
+          mkdir -p "$NOVA_DATA_DIR"
+          echo '{"onboarded":true,"setupVersion":2,"voice":false}' > "$NOVA_DATA_DIR/sidekick.json"
+          src-tauri/target/debug/nova > "$RUNNER_TEMP/app.log" 2>&1 &
           pid=$!
           started=false
           for _ in $(seq 60); do
             sleep 1
             kill -0 $pid 2>/dev/null || break
-            if grep -qs ' start ' "$JARVIS_DATA_DIR"/Jarvis/Data/logs/*.log; then started=true; break; fi
+            if grep -qs ' start ' "$NOVA_DATA_DIR"/Nova/Data/logs/*.log; then started=true; break; fi
           done
           shaped=false
           if $started; then
             # A cold runner can take a while to draw the first frame: wait up to 60 s, asking again every 15 s.
             for i in $(seq 60); do
               grep -q 'hit rects: \[(' "$RUNNER_TEMP/app.log" && break
-              if [ $(( (i - 1) % 15 )) = 0 ]; then src-tauri/target/debug/jarvis --summon; fi
+              if [ $(( (i - 1) % 15 )) = 0 ]; then src-tauri/target/debug/nova --summon; fi
               sleep 1
             done
             grep -q 'hit rects: \[(' "$RUNNER_TEMP/app.log" && shaped=true
@@ -149,10 +149,10 @@ jobs:
           alive=false; kill -0 $pid 2>/dev/null && alive=true
           kill $pid 2>/dev/null
           if ! { $started && $alive && $shaped; }; then
-            tail -40 "$RUNNER_TEMP/app.log"; tail -40 "$HOME/Jarvis/Data/logs/sidekick.log" "$JARVIS_DATA_DIR"/Jarvis/Data/logs/*.log 2>/dev/null
-            echo "Jarvis didn't start properly (sidecar started: $started, still running: $alive, Jarvis on screen: $shaped)"; exit 1
+            tail -40 "$RUNNER_TEMP/app.log"; tail -40 "$HOME/Nova/Data/logs/sidekick.log" "$NOVA_DATA_DIR"/Nova/Data/logs/*.log 2>/dev/null
+            echo "Nova didn't start properly (sidecar started: $started, still running: $alive, Nova on screen: $shaped)"; exit 1
           fi
-          echo "Jarvis started its sidecar and showed Jarvis (pid $pid)"
+          echo "Nova started its sidecar and showed Nova (pid $pid)"
           SH
           dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash "$RUNNER_TEMP/smoke.sh"
 
@@ -161,10 +161,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $data = Join-Path $env:RUNNER_TEMP 'jarvis-data'
-          $env:JARVIS_DATA_DIR = $data
-          $p = Start-Process -FilePath src-tauri/target/debug/jarvis.exe -PassThru
-          $logs = Join-Path $data 'Jarvis/Data/logs'
+          $data = Join-Path $env:RUNNER_TEMP 'nova-data'
+          $env:NOVA_DATA_DIR = $data
+          $p = Start-Process -FilePath src-tauri/target/debug/nova.exe -PassThru
+          $logs = Join-Path $data 'Nova/Data/logs'
           $started = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 1
@@ -174,7 +174,7 @@ jobs:
           $alive = -not $p.HasExited
           if ($alive) { taskkill /PID $p.Id /T /F | Out-Null }
           if (-not ($started -and $alive)) {
-            Get-Content (Join-Path $env:USERPROFILE 'Jarvis/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
-            throw "Jarvis didn't start its sidecar (started: $started, still running: $alive)"
+            Get-Content (Join-Path $env:USERPROFILE 'Nova/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
+            throw "Nova didn't start its sidecar (started: $started, still running: $alive)"
           }
-          "Jarvis started its sidecar (pid $($p.Id))"
+          "Nova started its sidecar (pid $($p.Id))"

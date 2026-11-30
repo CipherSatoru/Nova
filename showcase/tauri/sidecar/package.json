@@ -1,11 +1,11 @@
 {
-  "name": "jarvis-sidekick",
-  "description": "The Jarvis agent: a Node sidecar for the Jarvis desktop app (based on Roamies)",
+  "name": "nova-sidekick",
+  "description": "The Nova agent: a Node sidecar for the Nova desktop app (based on Roamies)",
   "private": true,
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "https://github.com/EricTechPro/jarvis.git",
+    "url": "https://github.com/CipherSatoru/Nova.git",
     "directory": "showcase/tauri/sidecar"
   },
   "type": "module",
@@ -25,7 +25,11 @@
     "@kenkaiiii/gg-ai": "5.108.0",
     "@kenkaiiii/gg-core": "5.108.0",
     "@kenkaiiii/ggcoder": "5.108.0",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "pocket-tts": "1.0.0"
+  },
+  "optionalDependencies": {
+    "onnxruntime-node": "^1.20.0"
   },
   "devDependencies": {
     "c8": "12.0.0",

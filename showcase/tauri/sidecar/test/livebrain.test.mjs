@@ -1,4 +1,4 @@
-// The Live brain: Jarvis's own prompt and tools inside a Gemini Live call. A fake Live transport plays Gemini's side;
+// The Live brain: Nova's own prompt and tools inside a Gemini Live call. A fake Live transport plays Gemini's side;
 // the tools are the real ones from tools.mjs, so Allow, allowActions and skipAllow are the real gates. Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -36,7 +36,7 @@ const until = async (fn, ms = 2000) => {
 };
 const responses = (s) => s.sent.filter((m) => m.tool).flatMap((m) => m.tool.functionResponses);
 const callTool = (s, id, name, args) => s.server({ toolCall: { functionCalls: [{ id, name, args }] } });
-const setup = ({ tools, system = () => 'You are Jarvis.', ...more } = {}) => {
+const setup = ({ tools, system = () => 'You are Nova.', ...more } = {}) => {
   const t = fakeTransport();
   const out = [];
   const brain = createLiveBrain({ connect: t.connect, emit: (e) => out.push(e), key: 'k', tools, system, ...more });
@@ -58,12 +58,12 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'livebrain-'));
   assert.ok(SLOW_TOOLS.has('take_screenshot'));
 }
 
-{ // The call opens with Jarvis's own context plus the spoken-reply guidance, and with every tool declared.
+{ // The call opens with Nova's own context plus the spoken-reply guidance, and with every tool declared.
   const { tools } = createTools({ ...base, ask: async () => null });
-  const { t, brain } = setup({ tools, system: () => 'You are Jarvis. Memory: likes tea.' });
+  const { t, brain } = setup({ tools, system: () => 'You are Nova. Memory: likes tea.' });
   await brain.start();
   const { config } = t.calls[0].params;
-  assert.ok(config.systemInstruction.startsWith('You are Jarvis. Memory: likes tea.'));
+  assert.ok(config.systemInstruction.startsWith('You are Nova. Memory: likes tea.'));
   assert.match(config.systemInstruction, /out loud/i);
   assert.equal(config.tools[0].functionDeclarations.length, tools.length);
   brain.stop();

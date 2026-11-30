@@ -456,7 +456,7 @@ async function getChecked(url, { fetchImpl = fetch, max, accept }) {
   for (let hop = 0; ; hop++) {
     const v = checkUrl(at);
     if (v.level === 'block') throw new Error(`Blocked for safety: ${v.reason}`);
-    res = await fetchImpl(at, { headers: { 'user-agent': 'Jarvis-Sidekick', accept }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+    res = await fetchImpl(at, { headers: { 'user-agent': 'Nova-Sidekick', accept }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
     const next = res.status >= 300 && res.status < 400 && res.headers.get('location');
     if (!next) break;
     if (hop >= 4) throw new Error('Too many redirects.');

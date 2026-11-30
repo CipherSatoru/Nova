@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/art/jarvis-orb.gif" width="180" alt="JARVIS, a glowing orb of light that ripples as it speaks">
+<img src="docs/art/nova-orb.gif" width="180" alt="NOVA, a glowing orb of light that ripples as it speaks">
 
-<h1>Jarvis</h1>
+<h1>Nova</h1>
 
-<p><strong>Talk to your computer like Jarvis.</strong></p>
+<p><strong>Talk to your computer like Nova.</strong></p>
 
 <p>It sees your screen, points, draws, clicks and calls tools, all grounded in your second brain.</p>
 
@@ -27,25 +27,51 @@
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/EricTechPro/jarvis/main/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/CipherSatoru/Nova/main/get.sh | bash
 ```
 
 Windows (PowerShell):
 
 ```powershell
-curl.exe -fsSL https://raw.githubusercontent.com/EricTechPro/jarvis/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
+curl.exe -fsSL https://raw.githubusercontent.com/CipherSatoru/Nova/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
 ```
 
 Build from source instead:
 
 ```bash
-git clone https://github.com/EricTechPro/jarvis.git
-cd jarvis/showcase/tauri
+git clone https://github.com/CipherSatoru/Nova.git
+cd Nova/showcase/tauri
 (cd sidecar && npm ci && npm test)
 ./build.sh
 ```
 
 - Needs Rust, Node.js 22+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+
+## What's different in Nova
+
+- **One fixed name.** It is picked once in `showcase/tauri/sidecar/brand.mjs` (`Nova`) and used by the app, the
+  binary, the wake word ("Hey Nova"), the prompts and the Hermes thread. There is no rename setting any more.
+- **Hermes Agent is the default brain.** Classic replies are streamed from `hermes chat --format stream-json`:
+  text, tool calls and tool results arrive in the overlay as they happen, and the named Hermes thread keeps the
+  conversation across restarts. Set up your model/key with `hermes model` once; Nova never stores that key.
+  Gemini, Claude, ChatGPT, Ollama and the other original providers are still selectable in Settings → Model.
+- **Pocket TTS speaks, streamed.** Open-source Pocket TTS streams audio into the existing player. Settings →
+  Speaking → Voice provider → Pocket TTS offers built-in streaming voices, or **My voice sample**: choose a clean
+  1–30 s WAV and Nova clones it on this computer. The WAV is copied to `~/Nova/Data/voices/` with private
+  permissions; settings keeps only its metadata. The model downloads once on first local use, then works offline.
+  Changing the sample changes the voice without touching any theme or UI layout.
+- **Linux AppImage.** Releases publish `Nova-linux-x64.AppImage` (plus .deb and .rpm), built on Ubuntu 24.04.
+
+Build and test locally:
+
+```bash
+cd Nova/showcase/tauri/sidecar
+npm ci && npm test          # includes hermes, pocketvoice and voicesample tests
+npm run build               # bundles the sidecar (keeps native ONNX runtime external)
+cd .. && ./build.sh         # AppImage / .deb / .rpm need Tauri's Linux system libraries
+```
+
+CI builds the Linux artifacts on Ubuntu 24.04 and names them consistently for `get.sh`.
 
 ## How it works
 
@@ -53,12 +79,12 @@ cd jarvis/showcase/tauri
 # how-it-works.md
 
 1. Hold ⌃ + ⌥ and talk
-2. Jarvis reads your notes
+2. Nova reads your notes
 3. It answers out loud
 4. It points, draws or clicks
 ```
 
-<p align="center"><img src="docs/art/jarvis-shows-you-how.gif" width="49%" alt="Jarvis rings the button to click"> <img src="docs/art/jarvis-explains.gif" width="49%" alt="Jarvis sketches an answer on screen"></p>
+<p align="center"><img src="docs/art/nova-shows-you-how.gif" width="49%" alt="Nova rings the button to click"> <img src="docs/art/nova-explains.gif" width="49%" alt="Nova sketches an answer on screen"></p>
 
 ## Second brain
 
@@ -129,7 +155,7 @@ Risky things start off. Defaults:
 
 ## Settings
 
-- Starters to copy into `~/Jarvis/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
+- Starters to copy into `~/Nova/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
 
 ---
 
@@ -141,6 +167,6 @@ Risky things start off. Defaults:
 - License: [AGPL-3.0](LICENSE). Share source if you ship changes
 - Other licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
-<sub>Art by Ken Kai. Not affiliated with Marvel, Disney or Valve. [Takedown request](https://github.com/EricTechPro/jarvis/issues)</sub>
+<sub>Art by Ken Kai. Not affiliated with Marvel, Disney or Valve. [Takedown request](https://github.com/CipherSatoru/Nova/issues)</sub>
 
 <p align="center"><sub>Made by Eric Tech</sub></p>

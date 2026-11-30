@@ -2,7 +2,7 @@
 // so Node treats it as unhandled and exits. The error still reaches the caller through the events.
 export function agentEvents(stream) {
   const events = stream[Symbol.asyncIterator](); // claim the events first so then() doesn't drain them
-  stream.then(undefined, () => {});
+  stream.then?.(undefined, () => {}); // gg-agent streams are thenable; a plain async generator isn't
   return events;
 }
 
