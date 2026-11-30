@@ -614,7 +614,7 @@ async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String
 async fn pick_voice_file(app: AppHandle, title: Option<String>) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
     let mut d = app.dialog().file().set_title(title.unwrap_or_else(|| "Choose a voice sample".into()));
-    d.add_filter("WAV audio", &["wav", "wave"]);
+    d = d.add_filter("WAV audio", &["wav", "wave"]);
     d.blocking_pick_file()?.into_path().ok().map(|p| p.to_string_lossy().into_owned())
 }
 
