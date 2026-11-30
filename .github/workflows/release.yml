@@ -1,7 +1,7 @@
 # Release: tag a version (e.g. `git tag v0.2.0 && git push origin v0.2.0`) or run it by hand.
 # Builds a macOS DMG (Apple silicon and Intel), a Windows installer and the Linux beta (AppImage, .deb and .rpm), then
-# attaches them to a draft GitHub release for you to review and publish. The Linux leg is allowed to fail: the release
-# goes out for macOS and Windows either way, just without Linux files. CI (ci.yml) builds and tests on Linux, macOS and
+# attaches them to a draft GitHub release for you to review and publish. The Linux leg is required: an AppImage,
+# .deb and .rpm are part of every release. CI (ci.yml) builds and tests on Linux, macOS and
 # Windows for every push and pull request.
 #
 # Signing is optional. With the Apple secrets (APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, KEYCHAIN_PASSWORD, and
