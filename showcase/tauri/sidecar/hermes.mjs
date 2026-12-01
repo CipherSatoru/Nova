@@ -9,7 +9,11 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ASSISTANT_NAME, HERMES_SESSION, HERMES_SKILL } from './brand.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 export const HERMES_PROVIDER = 'hermes';
 export const HERMES_MODEL = 'hermes';
@@ -18,7 +22,9 @@ const TOOL_TIMEOUT_MS = 90_000;
 const SIDE_TIMEOUT_MS = 120_000;
 const SAFE_TOOLSETS = 'web,skills,memory,session_search';
 
-const executable = (env = process.env) => env.NOVA_HERMES_BIN || 'hermes';
+const bundled = path.join(__dirname, 'hermes-bundle', 'hermes');
+const executable = (env = process.env) => env.NOVA_HERMES_BIN
+  || (fs.existsSync(bundled) ? bundled : 'hermes');
 let probe = null;
 
 /** Is the Hermes CLI available? Cached once; tests can point NOVA_HERMES_BIN at a fake. */
@@ -35,7 +41,7 @@ export function hermesRunnable(env = process.env) {
 
 export function resetHermesProbe() { probe = null; }
 
-export const hermesHome = (env = process.env) => env.HERMES_HOME || path.join(os.homedir(), '.hermes');
+export const hermesHome = (env = process.env) => env.HERMES_HOME || path.join(os.homedir(), 'Nova', '.hermes');
 
 /** The identity skill Hermes loads on every Nova turn. Written once, checked by hash so updates land on restart. */
 export function ensureHermesSkill({ home = hermesHome(), name = ASSISTANT_NAME } = {}) {

@@ -36,6 +36,7 @@ import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
 import { ASSISTANT_NAME } from './brand.mjs';
 import { createHermesAgent, hermesRunnable, hermesOneShot, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
+import { CUSTOM_PROVIDERS, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, seesImagesCustom, getModelsForProviderCustom, getAuthStorageKeysCustom } from './custom-providers.mjs';
 import { pocketStatus, POCKET_LANGUAGES, CLOUD_LANGUAGES, CLOUD_VOICES } from './pocketvoice.mjs';
 import { storeVoiceSample, removeVoiceSample } from './voicesample.mjs';
 import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
@@ -118,10 +119,10 @@ const OAUTH = {
   // The current sign-in's ID token skips OpenAI's account picker.
   openai: async (cb, signal) => { const previous = await auth.getCredentials(OPENAI_CHATGPT_KEY).catch(() => null); return loginChatGPT(cb, { ...(previous ? { previous } : {}), signal }); },
 };
-const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), local: 'Local models', [HERMES_PROVIDER]: HERMES_LABEL };
+const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), ...customProviderLabels(), local: 'Local models', [HERMES_PROVIDER]: HERMES_LABEL };
 // What a sign-in is called (the product), where the provider's label is the company.
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
-const MENU_PROVIDERS = [HERMES_PROVIDER, 'anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.value), 'local'].filter((v, i, a) => a.indexOf(v) === i);
+const MENU_PROVIDERS = [HERMES_PROVIDER, 'anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.value), ...CUSTOM_PROVIDERS.map((p) => p.value), 'local'].filter((v, i, a) => a.indexOf(v) === i);
 const FAST = { anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna', gemini: 'gemini-3.8-flash' };
 
 // ---------- config ----------
@@ -472,7 +473,7 @@ async function refreshAuthNow() {
     const check = p === 'anthropic' ? auth.hasClaudeCodeLogin() : auth.hasCredentials(dualAuthProvider(p)?.oauthKey ?? p);
     jobs.push(check.catch(() => false).then(set(oauthOn, p)));
   }
-  for (const meta of AUTH_PROVIDERS.filter((x) => x.methods?.includes('apikey'))) {
+  for (const meta of [...AUTH_PROVIDERS.filter((x) => x.methods?.includes('apikey')), ...CUSTOM_PROVIDERS.filter((x) => x.methods?.includes('apikey'))]) {
     const kinds = keyKinds(meta);
     for (const [id] of kinds) jobs.push((kinds.length > 1 ? auth.hasCredentials(id) : auth.hasApiKey(id)).catch(() => false).then(set(keyOn, id)));
     for (const k of apiKeyStorageKeys(meta.value)) jobs.push(auth.hasCredentials(k).catch(() => false).then((ok) => { if (ok) storedKeys.add(k); else storedKeys.delete(k); }));
@@ -551,10 +552,14 @@ async function removeServer(id) {
 // Some models run on only one kind of key (Kimi K2.8 Preview on a Kimi Code plan key, MiMo UltraSpeed on API Credits).
 const canRun = (p, id) => p === HERMES_PROVIDER
   ? (id === HERMES_MODEL && hermesRunnable())
-  : (!!signedIn.get(p) && seesImages(p, id) && getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k)));
+  : p === 'local'
+    ? (!!signedIn.get('local') && seesImages(p, id) && parseLocalModelId(id))
+    : (!!signedIn.get(p) && seesImagesCustom(p, id) && getAuthStorageKeysCustom(p, id).some((k) => k === p || storedKeys.has(k)));
 const runnable = (p) => p === HERMES_PROVIDER
   ? (hermesRunnable() ? [{ id: HERMES_MODEL, name: HERMES_LABEL }] : [])
-  : getModelsForProvider(p).filter((m) => canRun(p, m.id));
+  : p === 'local'
+    ? servers().filter((s) => s.ok).map((s) => ({ id: `local:${s.id}`, name: s.label ?? s.id }))
+    : (getModelsForProviderCustom(p) ?? getModelsForProvider(p)).filter((m) => canRun(p, m.id));
 function ensureModel() {
   if (config.provider === HERMES_PROVIDER && config.model === HERMES_MODEL && hermesRunnable()) return true;
   if (config.provider && getModel(config.model) && canRun(config.provider, config.model)) return true;
@@ -589,7 +594,7 @@ const refreshCodex = () => probeCodex(resolveCodex()).then((st) => { const was =
 const crewRunnable = (p, id) => (p === 'codex' ? codexState.ok && codexModels(codexState).some((m) => m.id === id) : runnableSpec(p, id));
 const hybridActive = () => !!config.hybrid && hybridOn(config.heavy);
 const runnableSpec = (p, id) => canRun(p, id) || (p === 'local' && !!signedIn.get('local') && !!parseLocalModelId(id ?? ''));
-const modelName = (id) => getModel(id)?.name ?? id;
+const modelName = (id) => getModel(id)?.name ?? getCustomModels(config.provider).find((m) => m.id === id)?.name ?? id;
 const pickOf = (provider, model, slot) => ({ provider, model, spec: `${provider}:${model}`, slot });
 const defaultSpecPick = () => { const d = defaultPick ?? { provider: config.provider, model: config.model }; return pickOf(d.provider, d.model, 'default'); };
 /** The default, then the backups they set, in order: the models a request falls back through. */
@@ -1789,7 +1794,7 @@ async function oauthLogin(provider, id = `l${++loginSeq}`) {
 // `id`: a provider, or one kind of its key ('kimi-code' vs 'moonshot', as keyKinds lists them).
 async function apiKeyLogin(id, given) {
   const provider = storageKeyProvider(id);
-  const meta = AUTH_PROVIDERS.find((p) => p.value === provider);
+  const meta = AUTH_PROVIDERS.find((p) => p.value === provider) ?? getCustomProvider(provider);
   if (!meta?.methods?.includes('apikey')) return;
   const variant = meta.apiKeyVariants?.find((v) => v.key === id) ?? (id === provider ? meta.apiKeyVariants?.[0] : null);
   if (variant === null) return;
@@ -1817,7 +1822,9 @@ async function signOut(provider) {
       // Claude Code here is Nova' own copy, so this signs only Nova out.
       if (provider === 'anthropic' && await auth.hasClaudeCodeLogin()) await signOutOfClaudeCode(auth);
       const plan = provider === 'openai' ? await auth.getCredentials(OPENAI_CHATGPT_KEY).catch(() => null) : null;
-      for (const k of accountKeys(provider)) await auth.clearCredentials(k);
+      // Custom providers store one key under the provider name.
+      if (getCustomProvider(provider)) { await auth.clearCredentials(provider); }
+      else { for (const k of accountKeys(provider)) await auth.clearCredentials(k); }
       if (plan) revokeChatGPTSignIn(plan).catch(() => {});
     }
   } catch (e) {
@@ -2372,17 +2379,17 @@ function panelState() {
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
     model: current ? { provider: config.provider, id: config.model, name: current.name, providerLabel: PROVIDER_LABELS[config.provider] ?? config.provider } : null,
     providers: MENU_PROVIDERS.map((p) => {
-      const meta = AUTH_PROVIDERS.find((x) => x.value === p);
+      const meta = AUTH_PROVIDERS.find((x) => x.value === p) ?? getCustomProvider(p);
       const on = !!signedIn.get(p);
       return {
         id: p, label: PROVIDER_LABELS[p] ?? p, on,
         method: p === 'local' ? 'local' : OAUTH[p] && (!meta || meta.methods.includes('oauth')) ? 'oauth' : meta?.methods?.includes('apikey') ? 'key' : null,
         key: !!meta?.methods?.includes('apikey'), // also takes an API key (Claude and ChatGPT next to their sign-in)
         // How it's connected, for the Change key and Remove links: signed in, and/or a key saved.
-        signedIn: !!oauthOn.get(p), keySaved: !!meta && apiKeyStorageKeys(p).some((k) => storedKeys.has(k)),
+        signedIn: !!oauthOn.get(p), keySaved: !!keyOn.get(p),
         // Kimi and Xiaomi: which kind of key is being added (plan or pay-per-token).
         kinds: meta && keyKinds(meta).length > 1 ? keyKinds(meta).map(([id, label, billing]) => ({ id, label, billing })) : null,
-        models: on ? runnable(p).map((mm) => ({ id: mm.id, name: mm.name, levels: mm.supportsThinking ? levelsOf(p, mm.id) : [] })) : [],
+        models: on ? (getModelsForProviderCustom(p) ?? runnable(p)).map((mm) => ({ id: mm.id, name: mm.name, levels: mm.supportsThinking ? levelsOf(p, mm.id) : [] })) : [],
       };
     }),
     // The Model page's local rows: each server, connected or not, and why its models aren't in the menu.
@@ -2926,7 +2933,7 @@ function obState() {
     step: config.onboardStep ?? 0,
     voiceMode: voiceModeOf(config), // the step-2 pick: Classic (any brain) or Live (a Gemini Live call, needs a Gemini key)
     oauth: signInCards(Object.keys(OAUTH), (id) => oauthOn.get(id), PROVIDER_LABELS),
-    apikey: keyCards(AUTH_PROVIDERS, (id) => keyOn.get(id)),
+    apikey: [...keyCards(AUTH_PROVIDERS, (id) => keyOn.get(id)), ...customKeyCards((id) => keyOn.get(id))],
     connected: current && (config.provider === HERMES_PROVIDER || signedIn.get(config.provider)) ? { provider: PROVIDER_LABELS[config.provider] ?? config.provider, model: current.name } : null,
     keys: keys(),
     actions: config.allowActions,
