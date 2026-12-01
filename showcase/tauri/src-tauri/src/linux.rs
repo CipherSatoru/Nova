@@ -90,6 +90,9 @@ pub(crate) fn set_hit_rects(window: &tauri::WebviewWindow, flat: &[f64]) {
         let list: Vec<RectangleInt> = rects.iter().map(|&(x, y, w, h)| RectangleInt::new(x, y, w, h)).collect();
         let region = Region::create_rectangles(&list);
         win.input_shape_combine_region(&region, 0, 0);
+        // Keep Nova floating above every other window (GNOME/Mutter can drop an always-on-top
+        // XWayland window beneath a focused app; pin it explicitly here).
+        win.set_keep_above(true);
         // No compositor (a bare X11 window manager): the transparent parts would draw black over the whole screen,
         // so the window is cut down to the same rectangles.
         if !win.screen().is_composited() {
