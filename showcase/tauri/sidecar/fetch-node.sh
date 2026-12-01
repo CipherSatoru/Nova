@@ -39,3 +39,5 @@ case "$EXT" in
     cp "$TMP/$NAME/bin/node" "$OUT"; chmod 755 "$OUT" ;;
 esac
 echo "$NODE_VERSION" > "$STAMP"
+# Tauri config references binaries/nova-node (no triple); create a symlink so all platforms resolve.
+LINK="$BIN_DIR/nova-node"; [ -e "$LINK" ] || ln -sf "$(basename "$OUT")" "$LINK"

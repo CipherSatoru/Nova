@@ -7,9 +7,9 @@
       "vcruntime/vcruntime140_1.dll": "vcruntime140_1.dll"
     },
     "externalBin": [
-      "binaries/nova-voice",
-      "binaries/nova-hands",
-      "binaries/nova-node"
+      "binaries/nova-node-x86_64-pc-windows-msvc.exe",
+      "binaries/nova-voice-x86_64-pc-windows-msvc.exe",
+      "binaries/nova-hands-x86_64-pc-windows-msvc.exe"
     ]
   }
 }

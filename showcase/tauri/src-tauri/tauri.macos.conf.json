@@ -1,10 +1,5 @@
 {
   "bundle": {
-    "externalBin": [
-      "binaries/nova-voice",
-      "binaries/nova-hands",
-      "binaries/nova-node"
-    ],
     "macOS": {
       "dmg": {
         "background": "dmg/background.tiff",
@@ -23,6 +18,11 @@
       },
       "hardenedRuntime": true,
       "entitlements": "Nova.entitlements"
-    }
+    },
+    "externalBin": [
+      "binaries/nova-node-aarch64-apple-darwin",
+      "binaries/nova-voice-aarch64-apple-darwin",
+      "binaries/nova-hands-aarch64-apple-darwin"
+    ]
   }
 }
