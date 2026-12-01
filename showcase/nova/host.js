@@ -538,6 +538,7 @@
       if (Nova.notch) { Nova.notch.name = NAMES[m.look] ?? NAMES.nova; Nova.notch.look = m.look; }
       return;
     }
+    if (m.kind === 'status') { panel()?.status(m.text); return; }
     if (!getAgent()) return;
     if (m.kind === 'agents') {
       // A launch flies out of the visible Nova (or from the cursor); the hatch, when there is one, wins.

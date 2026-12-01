@@ -1996,6 +1996,16 @@ fn main() {
             #[cfg(target_os = "macos")]
             fullscreen::watch(app.handle().clone());
             spawn_sidecar(app.handle());
+            // First-launch CLI flags: --ask, --summon, --list, --talk, --panel (second_launch handles re-launches).
+            let cli_args: Vec<String> = std::env::args().collect();
+            match cli_action(&cli_args) {
+                Some("ask") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "ask" })),
+                Some("summon") => to_overlays(app.handle(), &json!({ "kind": "summon" })),
+                Some("panel") => show_panel(app.handle(), None, false),
+                Some("list") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "list" })),
+                Some("talk") if cfg!(target_os = "linux") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "talk" })),
+                _ => {}
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
