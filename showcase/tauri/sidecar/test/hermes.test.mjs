@@ -61,3 +61,11 @@ assert.ok(seen.includes('text_delta') && seen.includes('turn_end'), 'works throu
 
 await fsp.rm(tmp, { recursive: true, force: true });
 console.log('hermes: ok');
+
+// The menu and panel see Hermes as a model (getModel() doesn't know it), so the status isn't "Not signed in".
+{
+  const { brainModel, HERMES_MODEL_INFO } = await import('../hermes.mjs');
+  assert.equal(brainModel(HERMES_PROVIDER, HERMES_MODEL, () => undefined), HERMES_MODEL_INFO);
+  assert.equal(brainModel('anthropic', 'x', (id) => ({ id })).id, 'x');
+  assert.equal(brainModel('anthropic', HERMES_MODEL, () => null), null);
+}
