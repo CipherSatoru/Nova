@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Nova one-line installer for macOS and Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/EricTechPro/nova/main/get.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/CipherSatoru/Nova/main/get.sh | bash
 #
 # macOS: downloads the latest release's DMG for this Mac's chip, puts Nova.app in /Applications (or
 # ~/Applications when /Applications isn't writable) and opens it. Files curl downloads carry no Gatekeeper
 # quarantine flag, so the unsigned build opens without the "damaged" warning.
-# Linux (beta, x86_64): puts the AppImage in ~/Applications, adds a menu entry and starts it.
+# Linux (beta, x86_64): installs the .deb/.rpm package for your distro (or AppImage fallback) and starts it.
 #
 # Options:
 #   --version <tag>   install that release (for example v0.2.0) instead of the latest
@@ -15,7 +15,7 @@
 #
 # Environment:
 #   NOVA_VERSION    same as --version
-#   NOVA_REPO       GitHub owner/repo to download from (default EricTechPro/nova)
+#   NOVA_REPO       GitHub owner/repo to download from (default CipherSatoru/Nova)
 #   NOVA_URL        exact file URL to install instead (file:// works; used for testing)
 #   NOVA_APP_DIR    folder to install into (default /Applications on macOS, ~/Applications on Linux)
 #
@@ -36,7 +36,11 @@ asset_for() {
   case "$1" in
     Darwin-arm64) echo "Nova-macos-arm64.dmg" ;;
     Darwin-x86_64) echo "Nova-macos-x64.dmg" ;;
-    Linux-x86_64) echo "Nova-linux-x64.AppImage" ;;
+    Linux-x86_64)
+      if have apt-get || have dpkg; then echo "Nova-linux-x64.deb"
+      elif have dnf || have yum || have zypper || have rpm; then echo "Nova-linux-x64.rpm"
+      else echo "Nova-linux-x64.AppImage"
+      fi ;;
     *) return 1 ;;
   esac
 }
@@ -62,7 +66,7 @@ install_macos() {
   fi
 
   # Quit a running copy first so the new one replaces it cleanly.
-  osascript -e 'tell application id "com.erictech.nova" to quit' >/dev/null 2>&1 || true
+  osascript -e 'tell application id "com.ciphersatoru.nova" to quit' >/dev/null 2>&1 || true
   # The menu bar app keeps running after that quit, so the old version would stay in memory: end it and its helpers
   # (the Node sidecar leads its own process group and outlives it otherwise), waiting up to 5 s.
   pkill -f '/Nova\.app/Contents/MacOS/' >/dev/null 2>&1 || true
@@ -79,8 +83,58 @@ install_macos() {
   say "Nova is installed in $dest/Nova.app"
 }
 
+run_priv() {
+  if [ "$(id -u)" -eq 0 ]; then "$@";
+  elif [ -r /dev/tty ]; then sudo "$@" < /dev/tty;
+  else sudo "$@"; fi
+}
+
+launch_linux_bin() {
+  if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    local app_bin
+    app_bin="$(command -v nova || command -v Nova || true)"
+    if [ -n "$app_bin" ]; then
+      nohup "$app_bin" >/dev/null 2>&1 &
+    fi
+  else
+    say "No desktop session found, so Nova wasn't started. Start it from your app menu."
+  fi
+}
+
 install_linux() {
   local file="$1" open="$2" dir bin apps
+
+  case "$file" in
+    *.deb)
+      pkill -x nova >/dev/null 2>&1 || true
+      say "-> installing package $file"
+      if have apt-get; then
+        run_priv apt-get install -y "$file" || die "couldn't install $file with apt-get."
+      else
+        run_priv dpkg -i "$file" || die "couldn't install $file with dpkg."
+      fi
+      if [ "$open" -eq 1 ]; then launch_linux_bin; fi
+      say "Nova is installed"
+      return 0
+      ;;
+    *.rpm)
+      pkill -x nova >/dev/null 2>&1 || true
+      say "-> installing package $file"
+      if have dnf; then
+        run_priv dnf install -y "$file" || die "couldn't install $file with dnf."
+      elif have yum; then
+        run_priv yum localinstall -y "$file" || die "couldn't install $file with yum."
+      elif have zypper; then
+        run_priv zypper --non-interactive install -y --allow-unsigned-rpm "$file" || die "couldn't install $file with zypper."
+      else
+        run_priv rpm -Uvh "$file" || die "couldn't install $file with rpm."
+      fi
+      if [ "$open" -eq 1 ]; then launch_linux_bin; fi
+      say "Nova is installed"
+      return 0
+      ;;
+  esac
+
   dir="${NOVA_APP_DIR:-$HOME/Applications}"
   mkdir -p "$dir"
   bin="$dir/Nova.AppImage"
@@ -119,7 +173,7 @@ EOF
 
 main() {
   local version="${NOVA_VERSION:-}" open=1
-  local repo="${NOVA_REPO:-EricTechPro/nova}"
+  local repo="${NOVA_REPO:-CipherSatoru/Nova}"
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -148,7 +202,9 @@ main() {
   if [ "$os" = Darwin ] && ! { have hdiutil && have ditto; }; then die "hdiutil and ditto are missing; is this really macOS?" 69; fi
 
   local url="${NOVA_URL:-}"
-  if [ -z "$url" ]; then
+  if [ -n "$url" ]; then
+    name="$(basename "${url%%\?*}")"
+  else
     if [ -n "$version" ]; then url="https://github.com/$repo/releases/download/$version/$name"
     else url="https://github.com/$repo/releases/latest/download/$name"
     fi

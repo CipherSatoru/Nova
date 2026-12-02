@@ -1,13 +1,13 @@
 # Nova one-line installer for Windows 10 and 11 (stock Windows PowerShell 5.1 and the built-in curl.exe).
 #
-#   curl.exe -fsSL https://raw.githubusercontent.com/EricTechPro/nova/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
+#   curl.exe -fsSL https://raw.githubusercontent.com/CipherSatoru/Nova/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
 #
 # Downloads the latest release's installer, runs it silently (per user, no admin prompt) and opens Nova.
 # Use curl.exe, not curl: in Windows PowerShell 5.1, curl is an alias for Invoke-WebRequest.
 #
 # Environment:
 #   NOVA_VERSION   install that release (for example v0.2.0) instead of the latest
-#   NOVA_REPO      GitHub owner/repo to download from (default EricTechPro/nova)
+#   NOVA_REPO      GitHub owner/repo to download from (default CipherSatoru/Nova)
 #   NOVA_URL       exact installer URL to use instead
 #   NOVA_NO_OPEN   set to 1 to install without starting Nova
 #
@@ -21,7 +21,7 @@
 
   # Keep in step with the "Attach to a draft release" step in .github/workflows/release.yml.
   $name = 'Nova-windows-x64-setup.exe'
-  $repo = if ($env:NOVA_REPO) { $env:NOVA_REPO } else { 'EricTechPro/nova' }
+  $repo = if ($env:NOVA_REPO) { $env:NOVA_REPO } else { 'CipherSatoru/Nova' }
   $url = $env:NOVA_URL
   if (-not $url) {
     if ($env:NOVA_VERSION) { $url = "https://github.com/$repo/releases/download/$($env:NOVA_VERSION)/$name" }
