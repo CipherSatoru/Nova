@@ -47,6 +47,8 @@ static PANEL_CLOSING: AtomicBool = AtomicBool::new(false);
 const PANEL_SHUT_MS: u64 = 150;
 /// The panel sits above the icon (a taskbar at the bottom), so it opens from its bottom edge.
 static PANEL_FROM_BOTTOM: AtomicBool = AtomicBool::new(false);
+/// True while a native <select> popup or file/folder picker owned by the panel is open, so focus loss doesn't hide it.
+static PANEL_HOLD: AtomicBool = AtomicBool::new(false);
 
 fn panel_open_js() -> String {
     format!("window.__panelOpen&&__panelOpen({})", PANEL_FROM_BOTTOM.load(Ordering::SeqCst))
@@ -592,7 +594,21 @@ fn relaunch(app: AppHandle) {
 /// The panel's Esc, or an action that happens somewhere else (asking, the setup guide).
 #[tauri::command]
 fn panel_hide(app: AppHandle) {
+    PANEL_HOLD.store(false, Ordering::SeqCst);
     hide_panel(&app, "panel");
+}
+
+/// Holds the panel open across transient focus-loss (e.g. native <select> dropdowns on Linux/Windows).
+#[tauri::command]
+fn panel_hold(app: AppHandle, hold: bool, refocus: Option<bool>) {
+    PANEL_HOLD.store(hold, Ordering::SeqCst);
+    if !hold && refocus.unwrap_or(false) {
+        if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+            if w.is_visible().unwrap_or(false) {
+                let _ = w.set_focus();
+            }
+        }
+    }
 }
 
 /// The panel's "Choose folder…" (the second brain): the system's folder dialog, opened from Rust so the webview needs no
@@ -601,11 +617,19 @@ fn panel_hide(app: AppHandle) {
 #[tauri::command]
 async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String>) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
+    PANEL_HOLD.store(true, Ordering::SeqCst);
     let mut d = app.dialog().file().set_title(title.unwrap_or_else(|| "Choose a folder".into()));
     if let Some(s) = start.filter(|s| std::path::Path::new(s).is_dir()) {
         d = d.set_directory(s);
     }
-    d.blocking_pick_folder()?.into_path().ok().map(|p| p.to_string_lossy().into_owned())
+    let picked = d.blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned());
+    PANEL_HOLD.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.set_focus();
+        }
+    }
+    picked
 }
 
 /// The panel's "Choose voice sample…" on the Speaking page: a WAV file, picked in Rust so the webview needs no
@@ -613,9 +637,17 @@ async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String
 #[tauri::command]
 async fn pick_voice_file(app: AppHandle, title: Option<String>) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
+    PANEL_HOLD.store(true, Ordering::SeqCst);
     let mut d = app.dialog().file().set_title(title.unwrap_or_else(|| "Choose a voice sample".into()));
     d = d.add_filter("WAV audio", &["wav", "wave"]);
-    d.blocking_pick_file()?.into_path().ok().map(|p| p.to_string_lossy().into_owned())
+    let picked = d.blocking_pick_file().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned());
+    PANEL_HOLD.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.set_focus();
+        }
+    }
+    picked
 }
 
 /// Closes the guide without the drop-in (the chat-only guide is done).
@@ -787,9 +819,15 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                     over_fullscreen(&w);
                     let app2 = app.clone();
                     w.on_window_event(move |e| {
-                        if let tauri::WindowEvent::Focused(false) = e {
-                            *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
-                            hide_panel(&app2, "blur");
+                        match e {
+                            tauri::WindowEvent::Focused(false) if !PANEL_HOLD.load(Ordering::SeqCst) => {
+                                *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
+                                hide_panel(&app2, "blur");
+                            }
+                            tauri::WindowEvent::Focused(true) => {
+                                PANEL_HOLD.store(false, Ordering::SeqCst);
+                            }
+                            _ => {}
                         }
                     });
                     w
@@ -1425,6 +1463,17 @@ fn watch_screens(app: AppHandle) {
                     eprintln!("[overlays] couldn't build them: {e}");
                 }
             }
+            // Linux: window managers can drop the overlay beneath an app, so it's put back on top (linux.rs).
+            // Avoid raising it above the panel or setup guide while either is visible.
+            #[cfg(target_os = "linux")]
+            {
+                let modal_open = [PANEL_LABEL, ONBOARDING_LABEL].iter().any(|l| app2.get_webview_window(l).is_some_and(|w| w.is_visible().unwrap_or(false)));
+                for (label, w) in app2.webview_windows() {
+                    if is_overlay(&label) {
+                        linux::keep_on_top(&w, !modal_open);
+                    }
+                }
+            }
         });
     });
 }
@@ -1942,7 +1991,7 @@ fn main() {
         .manage(HighlightChord(Mutex::new(vec!["control".into(), "command".into()])))
         .manage(VoiceModel(Mutex::new(None)))
         .manage(PermGuide(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, pick_folder, pick_voice_file, esc_watch, relaunch, focus_guide, guide_aside, drag_window])
+        .invoke_handler(tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, panel_hold, pick_folder, pick_voice_file, esc_watch, relaunch, focus_guide, guide_aside, drag_window])
         .on_menu_event(|app, e| match e.id.as_ref() {
             "quit" => app.exit(0),
             "restart" => spawn_sidecar(app),
@@ -1996,6 +2045,15 @@ fn main() {
             #[cfg(target_os = "macos")]
             fullscreen::watch(app.handle().clone());
             spawn_sidecar(app.handle());
+            // First-launch CLI flags: --ask, --list, --talk, --panel (second_launch handles re-launches).
+            let cli_args: Vec<String> = std::env::args().collect();
+            match cli_action(&cli_args) {
+                Some("ask") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "ask" })),
+                Some("panel") => show_panel(app.handle(), None, false),
+                Some("list") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "list" })),
+                Some("talk") if cfg!(target_os = "linux") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "talk" })),
+                _ => {}
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

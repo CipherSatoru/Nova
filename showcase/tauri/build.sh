@@ -10,7 +10,7 @@ cp -R ../nova ../onboarding ../panel dist/
 ../tauri/sidecar/bundle.sh
 # Ship a Node.js runtime with the app, for the target being built (--target <triple>, else this machine).
 TARGET=""; prev=""; for a in "$@"; do [ "$prev" = "--target" ] && TARGET="$a"; prev="$a"; done
-../tauri/sidecar/fetch-node.sh ${TARGET:+"$TARGET"}
+bash ../tauri/sidecar/fetch-node.sh ${TARGET:+"$TARGET"}
 # Windows helpers: voice (Parakeet speech on the PC) and hands (windows, capture, UI Automation, OCR); macOS
 # builds its Swift twins in build.rs. Linux has the voice helper only (the same Rust one as Windows).
 # Always optimised: a debug voice build is far too slow at reading speech.

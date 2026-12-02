@@ -29,8 +29,10 @@ assert.equal(meta.durationSec, 2);
 assert.equal(meta.sha256.length, 64);
 const stored = path.join(tmp, meta.file);
 assert.equal(fs.existsSync(stored), true);
-assert.equal((fs.statSync(stored).mode & 0o777), 0o600);
-assert.equal((fs.statSync(voicesDir(tmp)).mode & 0o777), 0o700);
+if (process.platform !== 'win32') { // Windows has no POSIX file modes
+  assert.equal((fs.statSync(stored).mode & 0o777), 0o600);
+  assert.equal((fs.statSync(voicesDir(tmp)).mode & 0o777), 0o700);
+}
 
 assert.throws(() => inspectWav(Buffer.from('not a wav')), /WAV/);
 assert.throws(() => inspectWav(wav({ seconds: 0.2 })), /one second/);

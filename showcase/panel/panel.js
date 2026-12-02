@@ -10,6 +10,24 @@
   const invoke = TAURI ?? preview();
   const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
   const hide = () => invoke('panel_hide').catch(() => {});
+  // Keep the panel from hiding on focus-loss while a native <select> popup is open (GTK/WebView2 steal focus on open).
+  let selectHeld = false;
+  const holdPanel = (hold, refocus = false) => {
+    selectHeld = !!hold;
+    invoke('panel_hold', { hold: !!hold, refocus: !!refocus }).catch(() => {});
+  };
+  document.addEventListener('pointerdown', (e) => {
+    if (e.target.closest?.('select')) holdPanel(true);
+    else if (selectHeld) holdPanel(false, true);
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    const sel = e.target.closest?.('select');
+    if (sel && [' ', 'Enter', 'ArrowUp', 'ArrowDown', 'F4'].includes(e.key)) holdPanel(true);
+    else if (selectHeld && e.key === 'Escape') { e.preventDefault(); holdPanel(false, true); }
+  }, true);
+  document.addEventListener('change', (e) => {
+    if (e.target.closest?.('select')) holdPanel(false, true);
+  }, true);
   // An action from the menu's list. away: it happens on the desktop, so the panel steps aside first.
   const act = (id, away = false) => { if (away) hide(); send({ type: 'menu', id }); };
 
@@ -525,7 +543,7 @@
     { k: `addkey:${p.id}`, aria: `${p.keySaved ? 'Change the' : 'Add a'} ${p.label} API key` });
 
   // Settings, one page per concern.
-  const SIZE_TIPS = { default: 'My full size.', small: 'Half my size, so I take less of your screen.', cursor: 'I become a little arrow pointer, like your cursor.' };
+  const SIZE_TIPS = { default: 'My full size.', medium: 'A little smaller than full size.', small: 'Half my size, so I take less of your screen.', cursor: 'I become a little arrow pointer, like your cursor.' };
   // The runnable models, one optgroup per signed-in provider, values 'provider:modelId'; `current` is the selected one ('' for none).
   // Hermes (the built-in brain) is offered only for the default model; hybrid, backups and subagents need an API model.
   const cloudOn = () => state.providers.some((p) => p.on && p.id !== 'hermes');
@@ -830,7 +848,7 @@
         }, 'replies', { text: 'I answer in writing only.', voice: `I say my answers out loud too, in the voice below${hasKey ? '' : `. Needs a ${T} key`}.` }),
         el('p', { className: 'sub', textContent: 'Voice provider' }),
         picks('Voice provider', Object.entries(TTS_NAMES), tts, (x) => {
-          if (x !== 'voicestudio' && !state[`${x}Key`]) { ui.key = x; note(`Add a ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
+          if ((x === 'fish' || x === 'gemini') && !state[`${x}Key`]) { ui.key = x; note(`Add a ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
           act(`tts:${x}`);
         }, 'tts', { pocket: 'Streamed speech from the open Pocket TTS model. Add a voice sample to clone it on this computer.', fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.' }),
         tts === 'pocket' && state.pocket ? el('div', { className: 'reveal', 'data-anim': 'pocket' }, pocketRows()) : null,
@@ -1405,7 +1423,7 @@
         { name: 'everything', remote: false, where: 'npx -y @modelcontextprotocol/server-everything', enabled: true, state: 'error', toolCount: 0, error: 'spawn npx ENOENT' },
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
       name: 'NOVA', look: 'nova', looks: [['nova', 'NOVA'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
-      size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
+      size: 'default', sizes: [['default', 'Default'], ['medium', 'Medium'], ['small', 'Small'], ['cursor', 'Cursor']],
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
       // ?tts=gemini: Gemini as the voice, its key saved.
       tts: ['gemini', 'pocket', 'voicestudio'].includes(new URLSearchParams(location.search).get('tts')) ? new URLSearchParams(location.search).get('tts') : 'pocket', geminiKey: new URLSearchParams(location.search).get('tts') === 'gemini', geminiVoice: 'Kore',
