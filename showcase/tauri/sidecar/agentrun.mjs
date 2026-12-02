@@ -14,6 +14,9 @@ import { agentEvents } from './agentstream.mjs';
 import { createTools } from './tools.mjs';
 import { guardTools } from './loopguard.mjs';
 import { agentSystem, checkFinish, steersAfterTurn, toolsFor } from './agents.mjs';
+import { registerCustomProviders } from './custom-providers.mjs';
+
+registerCustomProviders();
 
 // stdout isn't the app's protocol here, but the sidecar only reads stderr from this process.
 console.log = console.info = (...a) => console.error(...a);

@@ -26,19 +26,36 @@ const SIDE_TIMEOUT_MS = 120_000;
 const SAFE_TOOLSETS = 'web,skills,memory,session_search';
 
 const bundled = path.join(__dirname, 'hermes-bundle', 'hermes');
-const executable = (env = process.env) => env.NOVA_HERMES_BIN
-  || (fs.existsSync(bundled) ? bundled : 'hermes');
+const candidates = (env = process.env) => {
+  if (env.NOVA_HERMES_BIN) return [env.NOVA_HERMES_BIN];
+  const out = [];
+  if (fs.existsSync(bundled)) out.push(bundled);
+  const homeBin = path.join(os.homedir(), '.local', 'bin', process.platform === 'win32' ? 'hermes.exe' : 'hermes');
+  if (fs.existsSync(homeBin)) out.push(homeBin);
+  out.push('hermes');
+  return out;
+};
 let probe = null;
+const executable = (env = process.env) => {
+  if (env.NOVA_HERMES_BIN) return env.NOVA_HERMES_BIN;
+  if (probe?.exe) return probe.exe;
+  return candidates(env)[0];
+};
 
 /** Is the Hermes CLI available? Cached once; tests can point NOVA_HERMES_BIN at a fake. */
 export function hermesRunnable(env = process.env) {
-  if (probe) return probe.value;
+  if (!env.NOVA_HERMES_BIN && probe) return probe.value;
   let value = false;
-  try {
-    execFileSync(executable(env), ['--version'], { stdio: 'ignore', timeout: 8000 });
-    value = true;
-  } catch {}
-  probe = { value };
+  let exe = null;
+  for (const cand of candidates(env)) {
+    try {
+      execFileSync(cand, ['--version'], { stdio: 'ignore', timeout: 8000 });
+      value = true;
+      exe = cand;
+      break;
+    } catch {}
+  }
+  if (!env.NOVA_HERMES_BIN) probe = { value, exe };
   return value;
 }
 

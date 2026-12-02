@@ -11,10 +11,11 @@ import { redactArgs } from './safety.mjs';
 const TIMEOUT_MS = 120_000;
 const TIER = { low: 0, medium: 1, high: 2 };
 
-/** gg-core's summary model, unless the current one is already cheaper (Haiku is cheaper than Sonnet). */
+/** gg-core's summary model, unless the current one is already cheaper (Haiku is cheaper than Sonnet).
+ *  Custom providers unknown to gg-core fall back to an Anthropic default in getSummaryModel; never switch providers. */
 export function summaryModelFor(provider, model) {
   const s = getSummaryModel(provider, model), cur = getModel(model);
-  if (!s) return model;
+  if (!s || (s.provider && s.provider !== provider)) return model;
   return cur && TIER[cur.costTier] !== undefined && TIER[s.costTier] !== undefined && TIER[cur.costTier] < TIER[s.costTier] ? model : s.id;
 }
 

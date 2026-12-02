@@ -462,7 +462,7 @@
         return { sx: sc, sy: sc, rot: style === 'swirl' ? -mo.turn * 0.35 * (1 - mEase(u)) : 0, lift: 0 };
       };
       const morph = (to) => new Promise((res) => {
-        const f = ['small', 'cursor'].includes(to) ? to : 'default';
+        const f = ['small', 'medium', 'cursor'].includes(to) ? to : 'default';
         if (mo) { const r = mo.res; if (!mo.swapped) swapForm(mo.to); mo = null; r(); }
         if (f === form) { res(); return; }
         const toCursor = f === 'cursor', style = MORPHS.filter((x) => x !== lastMorph)[Math.floor(Math.random() * (MORPHS.length - 1))];
@@ -588,7 +588,7 @@
         wheel: (dy) => plug?.wheel?.(dy),
         get form() { return form; },
         // The user's size. While a drawing holds it as its cursor, it changes back to this one when it's let go.
-        setForm(f) { userForm = ['small', 'cursor'].includes(f) ? f : 'default'; if (!plug?.ghost?.()) swapForm(userForm); },
+        setForm(f) { userForm = ['small', 'medium', 'cursor'].includes(f) ? f : 'default'; if (!plug?.ghost?.()) swapForm(userForm); },
         ghost: () => !!plug?.ghost?.(),
         morph,
         get look() { return look; },
@@ -602,7 +602,7 @@
           IW = gw * K; IH = gh * K;
           off.width = IW; off.height = IH; img = octx.createImageData(IW, IH); u32 = new Uint32Array(img.data.buffer); pd = null;
           if (bloom) { bloom.width = Math.ceil(gw / 4); bloom.height = Math.ceil(gh / 4); }
-          R = form === 'cursor' ? 26 : clamp(S * 0.15, 28, 140) * (form === 'small' ? 0.5 : 1); m.radius = R * (o.ears || o.antenna ? 1.35 : 1.25);
+          R = form === 'cursor' ? 26 : clamp(S * 0.15, 28, 140) * (form === 'small' ? 0.5 : form === 'medium' ? 0.72 : 1); m.radius = R * (o.ears || o.antenna ? 1.35 : 1.25);
         },
         boop() { sq.kick(11); S('boop'); if (ant) ant.forEach((p, i) => { p.vx += rand(-1, 1) * 260 * i; }); if (!forced) startAct('hype', true); },
         grab() { S('grab'); },

@@ -36,7 +36,7 @@ import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
 import { ASSISTANT_NAME } from './brand.mjs';
 import { createHermesAgent, hermesRunnable, hermesOneShot, brainModel, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
-import { CUSTOM_PROVIDERS, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, seesImagesCustom, getModelsForProviderCustom, getAuthStorageKeysCustom } from './custom-providers.mjs';
+import { CUSTOM_PROVIDERS, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, getModelsForProviderCustom, getModelsForProviderCustomAsync, getAuthStorageKeysCustom, normalizeCustomBaseUrl, registerCustomProviders } from './custom-providers.mjs';
 import { pocketStatus, POCKET_LANGUAGES, CLOUD_LANGUAGES, CLOUD_VOICES } from './pocketvoice.mjs';
 import { storeVoiceSample, removeVoiceSample } from './voicesample.mjs';
 import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
@@ -119,6 +119,7 @@ const OAUTH = {
   // The current sign-in's ID token skips OpenAI's account picker.
   openai: async (cb, signal) => { const previous = await auth.getCredentials(OPENAI_CHATGPT_KEY).catch(() => null); return loginChatGPT(cb, { ...(previous ? { previous } : {}), signal }); },
 };
+registerCustomProviders(); // KiloCode, Groq and NVIDIA: stream and model entries gg-core doesn't ship
 const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), ...customProviderLabels(), local: 'Local models', [HERMES_PROVIDER]: HERMES_LABEL };
 // What a sign-in is called (the product), where the provider's label is the company.
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
@@ -168,7 +169,7 @@ const WAYLAND = SESSION === 'wayland';
 const POINTER_OK = seesPointer(process.platform, SESSION);
 const HOTKEYS_OK = hasHotkeys(process.platform, SESSION);
 // Cursor size follows the pointer, which a Wayland session can't see over other apps.
-const SIZES = [['default', 'Default'], ['small', 'Small'], ...(POINTER_OK ? [['cursor', 'Cursor']] : [])];
+const SIZES = [['default', 'Default'], ['medium', 'Medium'], ['small', 'Small'], ...(POINTER_OK ? [['cursor', 'Cursor']] : [])];
 const sizeNow = () => (SIZES.some(([s]) => s === config.size) ? config.size : 'default');
 // What the sidekick looks like: NOVA (a globe of light with a HUD reticle at cursor size, the default) or one of
 // the characters, each with its own Fish Audio voice. The voice comes from the look; a saved fishVoice is no longer
@@ -451,6 +452,12 @@ function refreshCatalogs(only) {
     if (config.model !== before) agent = null;
     menu();
   }).catch(() => {});
+  if ((only === 'kilocode' || !only) && signedIn.get('kilocode')) {
+    const prevCount = getCustomModels('kilocode').length;
+    getModelsForProviderCustomAsync('kilocode', auth).then((models) => {
+      if (models && models.length !== prevCount) menu();
+    }).catch(() => {});
+  }
 }
 const signedIn = new Map();
 // Per method, for the guide's cards: Claude and ChatGPT can be signed in, have a key, or both. keyOn is per kind
@@ -556,7 +563,7 @@ const canRun = (p, id) => p === HERMES_PROVIDER
   ? (id === HERMES_MODEL && hermesRunnable())
   : p === 'local'
     ? (!!signedIn.get('local') && seesImages(p, id) && parseLocalModelId(id))
-    : (!!signedIn.get(p) && seesImagesCustom(p, id) && getAuthStorageKeysCustom(p, id).some((k) => k === p || storedKeys.has(k)));
+    : (!!signedIn.get(p) && (getCustomProvider(p) ? true : seesImages(p, id)) && (getCustomProvider(p) ? getAuthStorageKeysCustom(p, id) : getAuthStorageKeys(p, id)).some((k) => k === p || storedKeys.has(k)));
 const runnable = (p) => p === HERMES_PROVIDER
   ? (hermesRunnable() ? [{ id: HERMES_MODEL, name: HERMES_LABEL }] : [])
   : p === 'local'
@@ -564,13 +571,14 @@ const runnable = (p) => p === HERMES_PROVIDER
     : (getModelsForProviderCustom(p) ?? getModelsForProvider(p)).filter((m) => canRun(p, m.id));
 function ensureModel() {
   if (config.provider === HERMES_PROVIDER && config.model === HERMES_MODEL && hermesRunnable()) return true;
-  if (config.provider && getModel(config.model) && canRun(config.provider, config.model)) return true;
+  if (config.provider && (getModel(config.model) || getCustomModels(config.provider).some((m) => m.id === config.model)) && canRun(config.provider, config.model)) return true;
   // A local model stays picked while its server is closed; the request says to open it.
   if (config.provider === 'local' && parseLocalModelId(config.model ?? '') && signedIn.get('local')) return true;
   const p = [HERMES_PROVIDER, 'anthropic', 'openai', 'gemini', ...MENU_PROVIDERS].find((x) => runnable(x).length);
   if (!p) return false;
   config.provider = p;
-  config.model = fallbackModel([config.lastModels?.[p], FAST[p], getDefaultModel(p).id], (id) => canRun(p, id), runnable(p));
+  const dflt = getCustomProvider(p) ? getModelsForProviderCustom(p)?.[0]?.id : getDefaultModel(p).id;
+  config.model = fallbackModel([config.lastModels?.[p], FAST[p], dflt], (id) => canRun(p, id), runnable(p));
   saveConfig();
   return true;
 }
@@ -596,8 +604,11 @@ const refreshCodex = () => probeCodex(resolveCodex()).then((st) => { const was =
 const crewRunnable = (p, id) => (p === 'codex' ? codexState.ok && codexModels(codexState).some((m) => m.id === id) : runnableSpec(p, id));
 const hybridActive = () => !!config.hybrid && hybridOn(config.heavy);
 const runnableSpec = (p, id) => canRun(p, id) || (p === 'local' && !!signedIn.get('local') && !!parseLocalModelId(id ?? ''));
-const modelOf = (id) => brainModel(config.provider, id, getModel);
-const modelName = (id) => (id === HERMES_MODEL ? HERMES_LABEL : getModel(id)?.name) ?? getCustomModels(config.provider).find((m) => m.id === id)?.name ?? id;
+const modelOf = (id) => brainModel(config.provider, id, getModel) ?? getCustomModels(config.provider).find((m) => m.id === id);
+const modelName = (id, provider = config.provider) => (id === HERMES_MODEL ? HERMES_LABEL : getModel(id)?.name)
+  ?? getCustomModels(provider).find((m) => m.id === id)?.name
+  ?? CUSTOM_PROVIDERS.flatMap((p) => getCustomModels(p.value)).find((m) => m.id === id)?.name
+  ?? id;
 const pickOf = (provider, model, slot) => ({ provider, model, spec: `${provider}:${model}`, slot });
 const defaultSpecPick = () => { const d = defaultPick ?? { provider: config.provider, model: config.model }; return pickOf(d.provider, d.model, 'default'); };
 /** The default, then the backups they set, in order: the models a request falls back through. */
@@ -616,7 +627,10 @@ function candidates() {
   }
   return out;
 }
-const defaultsByProvider = () => Object.fromEntries([...new Set(['anthropic', 'openai', 'gemini', ...MENU_PROVIDERS])].map((p) => { try { return [p, getDefaultModel(p)?.id]; } catch { return [p, null]; } }));
+const defaultsByProvider = () => Object.fromEntries([...new Set(['anthropic', 'openai', 'gemini', ...MENU_PROVIDERS])].map((p) => {
+  if (getCustomProvider(p)) return [p, getModelsForProviderCustom(p)?.[0]?.id ?? null];
+  try { return [p, getDefaultModel(p)?.id]; } catch { return [p, null]; }
+}));
 
 function routeTo(pick) {
   if (routed?.spec === pick.spec) { routed = pick; return false; }
@@ -688,7 +702,11 @@ function noteTool(name) {
   if (routed) armRestore();
 }
 // Which of the provider's stored credentials this model uses (gemini-api, kimi-code, the ChatGPT plan before an OpenAI key…).
-const credsFor = (provider = config.provider, model = config.model) => auth.resolveCredentials(provider, { storageKeys: getAuthStorageKeys(provider, model) });
+const credsFor = async (provider = config.provider, model = config.model) => {
+  const storageKeys = getCustomProvider(provider) ? getAuthStorageKeysCustom(provider, model) : getAuthStorageKeys(provider, model);
+  const c = await auth.resolveCredentials(provider, { storageKeys });
+  return getCustomProvider(provider) ? { ...c, baseUrl: normalizeCustomBaseUrl(provider, c?.baseUrl) } : c;
+};
 
 const userName = (() => {
   try {
@@ -1027,7 +1045,7 @@ async function agentModel(override) {
   return {
     provider, model, route: cc ? 'claude-code' : 'api', cc: cc ?? undefined,
     thinking: thinkingFor(slot, provider, model),
-    baseUrl: c.baseUrl, modelInfo: provider === 'local' ? m : undefined, budget: Math.round(getContextWindow(model, { provider }) * 0.6),
+    baseUrl: c.baseUrl, modelInfo: (provider === 'local' || getCustomProvider(provider)) ? m : undefined, budget: Math.round(getContextWindow(model, { provider }) * 0.6),
   };
 }
 let agentRoute = null;
@@ -1806,7 +1824,7 @@ async function apiKeyLogin(id, given) {
   const baseUrl = variant?.baseUrl ?? meta.apiKeyBaseUrl;
   await auth.setCredentials(variant?.key ?? provider, { accessToken: key.trim(), refreshToken: '', expiresAt: Date.now() + 100 * 365 * 864e5, ...(baseUrl ? { baseUrl } : {}) });
   await refreshAuth(); ensureModel(); agent = null;
-  if (CATALOG_PROVIDERS.includes(provider)) refreshCatalogs(provider);
+  if (CATALOG_PROVIDERS.includes(provider) || provider === 'kilocode') refreshCatalogs(provider);
   // A Gemini key for the AI speaks too, unless the voice has a key of its own.
   if (provider === 'gemini') await syncGeminiVoiceKey();
   menu();
@@ -2392,7 +2410,7 @@ function panelState() {
         signedIn: !!oauthOn.get(p), keySaved: !!keyOn.get(p),
         // Kimi and Xiaomi: which kind of key is being added (plan or pay-per-token).
         kinds: meta && keyKinds(meta).length > 1 ? keyKinds(meta).map(([id, label, billing]) => ({ id, label, billing })) : null,
-        models: on ? (getModelsForProviderCustom(p) ?? runnable(p)).map((mm) => ({ id: mm.id, name: mm.name, levels: mm.supportsThinking ? levelsOf(p, mm.id) : [] })) : [],
+        models: on ? runnable(p).map((mm) => ({ id: mm.id, name: mm.name, levels: mm.supportsThinking ? levelsOf(p, mm.id) : [] })) : [],
       };
     }),
     // The Model page's local rows: each server, connected or not, and why its models aren't in the menu.
@@ -2660,7 +2678,7 @@ async function onMenu(id, via) {
     config.provider = p; config.model = rest.join(':'); config.lastModels = { ...config.lastModels, [p]: config.model }; agent = null; saveConfig(); menu();
     // A small local model can't do most of what the full Nova asks of it: Lite mode is suggested (#73).
     const small = p === 'local' && !config.lite && isSmallModel(config.model);
-    say(`Switched to ${modelOf(config.model)?.name ?? config.model}.${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`, small ? 'concerned' : 'happy');
+    say(`Switched to ${modelName(config.model)}.${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`, small ? 'concerned' : 'happy');
     if (small) panelNote('A small model like this works best with Lite mode on (just below).');
     if (p === 'local') measureLocal(config.model).catch(() => {});
   } else if (id.startsWith('write:') && HOTKEYS_OK) keysFromPanel({ write: id === 'write:off' ? 'off' : id.slice(6).split('+') }); // #65
@@ -3165,8 +3183,9 @@ await retired;
 await refreshAuth();
 // Signed in with Claude, but this version's Claude Code isn't there yet (#101): fetched before the first request.
 if (oauthOn.get('anthropic')) claudeCode.start();
-// Before ensureModel, so a local model that's picked is still there (and an OpenRouter or OpenCode one).
+// Before ensureModel, so a local model that's picked is still there (and an OpenRouter, OpenCode or KiloCode one).
 if (signedIn.get('local')) await syncLocal();
+if (signedIn.get('kilocode') && config.provider === 'kilocode' && !getModel(config.model)) await getModelsForProviderCustomAsync('kilocode', auth).catch(() => {});
 await catalogs.load();
 ensureModel();
 refreshCatalogs();
