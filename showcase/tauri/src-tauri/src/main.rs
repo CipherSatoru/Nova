@@ -1425,6 +1425,13 @@ fn watch_screens(app: AppHandle) {
                     eprintln!("[overlays] couldn't build them: {e}");
                 }
             }
+            // Linux: window managers can drop the overlay beneath an app, so it's put back on top (linux.rs).
+            #[cfg(target_os = "linux")]
+            for (label, w) in app2.webview_windows() {
+                if is_overlay(&label) {
+                    linux::keep_on_top(&w);
+                }
+            }
         });
     });
 }
