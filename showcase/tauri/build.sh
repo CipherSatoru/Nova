@@ -30,7 +30,8 @@ case "$TRIPLE" in
   *-linux-*)
     mkdir -p src-tauri/binaries
     cargo build --release --locked --manifest-path src-tauri/voice-win/Cargo.toml --target "$TRIPLE"
-    cp "src-tauri/voice-win/target/$TRIPLE/release/nova-voice" "src-tauri/binaries/nova-voice-$TRIPLE" ;;
+    cp "src-tauri/voice-win/target/$TRIPLE/release/nova-voice" "src-tauri/binaries/nova-voice-$TRIPLE"
+    ln -sf "nova-voice-$TRIPLE" "src-tauri/binaries/nova-voice" ;;
 esac
 cd src-tauri
 # macOS signing: APPLE_SIGNING_IDENTITY if set, else the first Developer ID Application certificate in

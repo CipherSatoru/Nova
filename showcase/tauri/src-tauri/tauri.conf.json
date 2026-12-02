@@ -8,8 +8,17 @@
   },
   "app": {
     "withGlobalTauri": true,
-    "macOSPrivateApi": true,
-    "windows": [],
+    "macOSPrivateApi": false,
+    "windows": [
+      {
+        "label": "main",
+        "alwaysOnTop": true,
+        "transparent": false,
+        "decorations": true,
+        "resizable": true,
+        "title": "Nova"
+      }
+    ],
     "security": {
       "csp": null
     }
@@ -30,9 +39,6 @@
     "macOS": {
       "minimumSystemVersion": "13.5"
     },
-    "createUpdaterArtifacts": false,
-    "externalBin": [
-      "binaries/nova-node"
-    ]
+    "createUpdaterArtifacts": false
   }
 }

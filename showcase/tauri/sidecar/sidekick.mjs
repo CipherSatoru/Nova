@@ -168,7 +168,7 @@ const WAYLAND = SESSION === 'wayland';
 const POINTER_OK = seesPointer(process.platform, SESSION);
 const HOTKEYS_OK = hasHotkeys(process.platform, SESSION);
 // Cursor size follows the pointer, which a Wayland session can't see over other apps.
-const SIZES = [['default', 'Default'], ['small', 'Small'], ...(POINTER_OK ? [['cursor', 'Cursor']] : [])];
+const SIZES = [['small', 'Small'], ['medium', 'Medium'], ['default', 'Default'], ...(POINTER_OK ? [['cursor', 'Cursor']] : [])];
 const sizeNow = () => (SIZES.some(([s]) => s === config.size) ? config.size : 'default');
 // What the sidekick looks like: NOVA (a globe of light with a HUD reticle at cursor size, the default) or one of
 // the characters, each with its own Fish Audio voice. The voice comes from the look; a saved fishVoice is no longer
@@ -1632,6 +1632,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         if (process.env.NOVA_USAGE) { toolT.set(e.toolCallId, Date.now()); console.error(`[tool] ${e.name} ${JSON.stringify(e.args ?? {}).slice(0, 160)}`); }
         ui({ kind: 'agent', e: { type: 'tool', id: e.toolCallId, anim: anim(e.name, e.args ?? {}) } });
         if (activity.start(e.toolCallId, e.name, e.args ?? {})) panel();
+        const a = anim(e.name, e.args ?? {});
+        if (a && a.label && a.detail) send({ kind: 'status', text: `${a.label[0].toUpperCase() + a.label.slice(1)} ${a.detail}` });
       } else if (e.type === 'tool_call_end') {
         if (toolNames.get(e.toolCallId) === 'send_agent') { if (e.isError) release(); else { launched = true; hold = null; hatching = false; } }
         { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') learn.ok++; if (n === 'save_skill' && !e.isError) learn.saved = true; }
@@ -2657,7 +2659,9 @@ async function onMenu(id, via) {
     routeBack(); // the default is being changed: any heavy job's model steps aside
     const [, p, ...rest] = id.split(':');
     if (!canRun(p, rest.join(':'))) return;
-    config.provider = p; config.model = rest.join(':'); config.lastModels = { ...config.lastModels, [p]: config.model }; agent = null; saveConfig(); menu();
+    config.provider = p; config.model = rest.join(':'); config.lastModels = { ...config.lastModels, [p]: config.model }; agent = null; saveConfig();
+    openPanel();
+    menu();
     // A small local model can't do most of what the full Nova asks of it: Lite mode is suggested (#73).
     const small = p === 'local' && !config.lite && isSmallModel(config.model);
     say(`Switched to ${modelOf(config.model)?.name ?? config.model}.${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`, small ? 'concerned' : 'happy');

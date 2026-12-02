@@ -1,9 +1,5 @@
 {
   "bundle": {
-    "externalBin": [
-      "binaries/nova-voice",
-      "binaries/nova-node"
-    ],
     "linux": {
       "appimage": {
         "bundleMediaFramework": true
@@ -26,6 +22,10 @@
           "libsecret"
         ]
       }
-    }
+    },
+    "externalBin": [
+      "binaries/nova-node-x86_64-unknown-linux-gnu",
+      "binaries/nova-voice-x86_64-unknown-linux-gnu"
+    ]
   }
 }
