@@ -131,6 +131,7 @@ pub(crate) fn unmanaged_overlay() -> bool {
 pub(crate) fn keep_on_top(window: &tauri::WebviewWindow) {
     let w = window.clone();
     let _ = window.run_on_main_thread(move || {
+        use gtk::prelude::WidgetExt;
         let Some(win) = w.gtk_window().ok().and_then(|g| g.window()) else { return };
         if unmanaged_overlay() {
             win.raise();
