@@ -118,8 +118,27 @@ pub(crate) fn unmanaged_overlay() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let env = |k: &str| std::env::var(k).ok();
-        unmanaged_for(env("XDG_CURRENT_DESKTOP").as_deref(), env("NOVA_UNMANAGED").as_deref())
+        // XDG_CURRENT_DESKTOP can be missing when the app starts from a launcher or autostart, so the session's
+        // own names are read too (unmanaged_for looks for "cosmic" in any of them).
+        let desktop = ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"].iter().filter_map(|k| env(k)).collect::<Vec<_>>().join(":");
+        unmanaged_for(Some(&desktop), env("NOVA_UNMANAGED").as_deref())
     })
+}
+
+/// Puts the overlay back on top. Some window managers drop an always-on-top window beneath another app after a
+/// focus change, so this runs every few seconds (main.rs watch_screens): managed windows ask for "keep above"
+/// again, an unmanaged (COSMIC) one is simply raised.
+pub(crate) fn keep_on_top(window: &tauri::WebviewWindow) {
+    let w = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        use gtk::prelude::WidgetExt;
+        let Some(win) = w.gtk_window().ok().and_then(|g| g.window()) else { return };
+        if unmanaged_overlay() {
+            win.raise();
+        } else {
+            win.set_keep_above(true);
+        }
+    });
 }
 
 /// Makes the overlay override-redirect (on) or an ordinary window again, and shows it. The flag is read when the
