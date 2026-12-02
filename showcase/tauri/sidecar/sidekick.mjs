@@ -36,7 +36,7 @@ import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
 import { ASSISTANT_NAME } from './brand.mjs';
 import { createHermesAgent, hermesRunnable, hermesOneShot, brainModel, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
-import { CUSTOM_PROVIDERS, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, seesImagesCustom, getModelsForProviderCustom, getAuthStorageKeysCustom } from './custom-providers.mjs';
+import { CUSTOM_PROVIDERS, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, seesImagesCustom, getModelsForProviderCustom, getAuthStorageKeysCustom, registerCustomProviders } from './custom-providers.mjs';
 import { pocketStatus, POCKET_LANGUAGES, CLOUD_LANGUAGES, CLOUD_VOICES } from './pocketvoice.mjs';
 import { storeVoiceSample, removeVoiceSample } from './voicesample.mjs';
 import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
@@ -119,6 +119,7 @@ const OAUTH = {
   // The current sign-in's ID token skips OpenAI's account picker.
   openai: async (cb, signal) => { const previous = await auth.getCredentials(OPENAI_CHATGPT_KEY).catch(() => null); return loginChatGPT(cb, { ...(previous ? { previous } : {}), signal }); },
 };
+registerCustomProviders(); // KiloCode, Groq and NVIDIA: stream and model entries gg-core doesn't ship
 const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), ...customProviderLabels(), local: 'Local models', [HERMES_PROVIDER]: HERMES_LABEL };
 // What a sign-in is called (the product), where the provider's label is the company.
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
@@ -556,7 +557,7 @@ const canRun = (p, id) => p === HERMES_PROVIDER
   ? (id === HERMES_MODEL && hermesRunnable())
   : p === 'local'
     ? (!!signedIn.get('local') && seesImages(p, id) && parseLocalModelId(id))
-    : (!!signedIn.get(p) && seesImagesCustom(p, id) && getAuthStorageKeysCustom(p, id).some((k) => k === p || storedKeys.has(k)));
+    : (!!signedIn.get(p) && (getCustomProvider(p) ? true : seesImages(p, id)) && getAuthStorageKeysCustom(p, id).some((k) => k === p || storedKeys.has(k)));
 const runnable = (p) => p === HERMES_PROVIDER
   ? (hermesRunnable() ? [{ id: HERMES_MODEL, name: HERMES_LABEL }] : [])
   : p === 'local'

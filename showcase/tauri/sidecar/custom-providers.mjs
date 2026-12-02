@@ -1,6 +1,8 @@
 // Independent AI providers that Hermes supports but gg-core doesn't list natively.
 // Each has its own API key, base URL, and model catalog. They plug into the same
 // credential storage, model picker, and fallback chain as the built-in providers.
+import { providerRegistry } from '@kenkaiiii/gg-ai';
+import { registerRuntimeModels } from '@kenkaiiii/gg-core';
 
 export const CUSTOM_PROVIDERS = [
   {
@@ -91,3 +93,19 @@ export const getAuthStorageKeysCustom = (provider, id) => {
   const variant = p.apiKeyVariants?.find((v) => v.key === provider) ?? p.apiKeyVariants?.[0];
   return variant ? [variant.key] : [provider];
 };
+
+/** gg-ai only streams for providers it knows, and gg-core's getModel() only knows its own catalog, so without this a
+ * KiloCode, Groq or NVIDIA model could be listed but never picked (ensureModel dropped it) or run ("Unknown provider").
+ * Each one streams through gg-ai's OpenAI-compatible path against its own base URL. Safe to call more than once. */
+export function registerCustomProviders(registry = providerRegistry, register = registerRuntimeModels) {
+  const base = registry.get('deepseek') ?? registry.get('openai');
+  for (const p of CUSTOM_PROVIDERS) {
+    if (base && !registry.has(p.value)) {
+      registry.register(p.value, { stream: (options) => base.stream({ ...options, baseUrl: options.baseUrl ?? p.apiKeyBaseUrl }) });
+    }
+  }
+  register(CUSTOM_PROVIDERS.flatMap((p) => p.models.map((m) => ({
+    id: m.id, name: m.name, provider: p.value, contextWindow: 128_000, maxOutputTokens: 8192, supportsThinking: false,
+    supportsImages: !!m.supportsImages, supportsVideo: false, costTier: 'low', maxThinkingLevel: 'high',
+  }))));
+}
