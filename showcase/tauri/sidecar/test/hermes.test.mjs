@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createHermesAgent, hermesRunnable, hermesOneShot, ensureHermesSkill, resetHermesProbe, HERMES_PROVIDER, HERMES_MODEL } from '../hermes.mjs';
+import { createHermesAgent, hermesHome, hermesRunnable, hermesOneShot, ensureHermesSkill, resetHermesProbe, HERMES_PROVIDER, HERMES_MODEL } from '../hermes.mjs';
 import { agentEvents } from '../agentstream.mjs';
 import { cleanWakeName, wakeName, DEFAULT_WAKE_NAME } from '../wakename.mjs';
 import { ASSISTANT_NAME } from '../brand.mjs';
@@ -66,6 +66,26 @@ JSON
   const seen = [];
   for await (const e of agentEvents(streamed.prompt('Again'))) seen.push(e.type);
   assert.ok(seen.includes('text_delta') && seen.includes('turn_end'), 'works through the request loop adapter');
+
+  // Unconfigured Hermes (exit_code:1 in stream-json result + plain-text setup banner) throws instead of returning empty turn_end.
+  const failBin = path.join(tmp, 'fail-hermes');
+  fs.writeFileSync(failBin, `#!/bin/sh
+echo "It looks like Hermes isn't configured yet — run hermes setup."
+echo '{"type":"result","exit_code":1,"error":"credentials or agent init failed"}'
+`, { mode: 0o700 });
+  const broken = createHermesAgent({ exe: failBin, home: tmp, cwd: tmp, log: () => {} });
+  await assert.rejects(async () => {
+    for await (const _ of broken.prompt('Hi')) {}
+  }, /Hermes|configured|credentials/i);
+
+  // hermesHome falls back to ~/.hermes when ~/Nova/.hermes has no config/auth files.
+  const fakeRoot = path.join(tmp, 'root');
+  fs.mkdirSync(path.join(fakeRoot, 'Nova', '.hermes', 'skills'), { recursive: true });
+  fs.mkdirSync(path.join(fakeRoot, '.hermes'), { recursive: true });
+  fs.writeFileSync(path.join(fakeRoot, '.hermes', 'config.yaml'), 'model: test\n');
+  assert.equal(hermesHome({ HOME: fakeRoot }), path.join(fakeRoot, '.hermes'));
+  fs.writeFileSync(path.join(fakeRoot, 'Nova', '.hermes', 'auth.json'), '{}');
+  assert.equal(hermesHome({ HOME: fakeRoot }), path.join(fakeRoot, 'Nova', '.hermes'));
 
   await fsp.rm(tmp, { recursive: true, force: true });
 }

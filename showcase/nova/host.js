@@ -579,6 +579,7 @@
     else if (m.kind === 'live') onLive(m);
     else if (m.kind === 'list') Nova.ink?.reminders(m);
     else if (m.kind === 'front_window') Nova.sidebar?.front(m);
+    else if (m.kind === 'panel_bounds') Nova.panelBounds = Array.isArray(m.rect) && m.rect.length === 4 ? m.rect : null;
   };
 
   // ---------- Esc ----------

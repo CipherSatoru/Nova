@@ -184,9 +184,15 @@
     // owner: who took it, a drawing ('ink') or its work in another app ('hand').
     const pen = { held: false, owner: null, tip: [0, 0], home: null, follow: false, tw: [], idle: null, idleAt: 0, reduced: false, v: [0, 0], speed: 1 };
     const AVOID = () => k.R * 5;
+    const onPanel = (x, y) => {
+      const pb = R.panelBounds;
+      if (!pb) return false;
+      const pad = k.R * 1.45;
+      return x + pad > pb[0] && x - pad < pb[0] + pb[2] && y + pad > pb[1] && y - pad < pb[1] + pb[3];
+    };
     const spotOK = (x, y) => {
       const S = bounds(), r = k.R;
-      return x >= S.l + r * 1.6 && x <= S.r - r * 1.6 && y >= S.t + r * 1.8 && y <= S.b - r * 1.5;
+      return x >= S.l + r * 1.6 && x <= S.r - r * 1.6 && y >= S.t + r * 1.8 && y <= S.b - r * 1.5 && !onPanel(x, y);
     };
     const pickSpot = (cx, cy, fromX, fromY) => {
       const S = bounds(), r = k.R, c = [];
@@ -217,6 +223,7 @@
       const c = [...(side === 'left' ? [L0[0], R0[0], L0[1], R0[1]] : [R0[0], L0[0], R0[1], L0[1]]), [cx + 10, cy + rad + 34], [cx, cy - rad - 18]];
       const ok = c.find(([x, y]) => spotOK(x, y));
       if (ok) return ok;
+      if (R.panelBounds) return pickSpot(cx, cy, station.x, station.y);
       const S = bounds(), r = k.R;
       return [clamp(c[0][0], S.l + r * 1.6, S.r - r * 1.6), clamp(c[0][1], S.t + r * 1.8, S.b - r * 1.5)];
     };
@@ -344,7 +351,7 @@
     const follow = (env, dt) => {
       const p = presence.ptr;
       env0.mouse = env.mouse; env0.dt = dt;
-      if (followHold(p)) fol.hold = now + 0.2;
+      if (followHold(p) || onPanel(p[0], p[1])) fol.hold = now + 0.2;
       if (now < fol.hold) { fol.on = false; m.drive = null; return; }
       m.drive = drive;
       setStation(m.x, m.y, p.slice());

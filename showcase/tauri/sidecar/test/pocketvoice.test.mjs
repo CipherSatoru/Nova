@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PocketVoice, pcm16, pocketStatus, POCKET_RATE } from '../pocketvoice.mjs';
+import { PocketVoice, pcm16, plain, pocketStatus, POCKET_RATE, CLOUD_VOICES } from '../pocketvoice.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-pocket-'));
 const sample = path.join(tmp, 'me.wav');
@@ -54,4 +54,33 @@ assert.match(noSample[0].message, /voice sample/i);
 const fakeImport = async (spec) => { assert.equal(spec, 'pocket-tts'); return { PocketTTS: {} }; };
 assert.equal((await pocketStatus({ mode: 'cloud', importImpl: fakeImport })).ok, true);
 assert.equal((await pocketStatus({ mode: 'local' })).reason, 'sample');
+
+assert.equal(plain('[warm] Hello [laughing] world!'), 'Hello world!');
+assert.equal(plain('[sigh]'), '');
+assert.ok(CLOUD_VOICES.includes('jane') && CLOUD_VOICES.includes('alba') && !CLOUD_VOICES.includes('cosette'));
+
+// Streaming starts immediately on say() before end(), and cloud chunks drain in strict FIFO order even if sentence 2 resolves faster.
+{
+  const order = [];
+  const seen = [];
+  const v4 = new PocketVoice({
+    mode: 'cloud',
+    onAudio: (p) => order.push(ints(p)[0]),
+    loadImpl: () => Promise.resolve({
+      async *stream(text) {
+        seen.push(text);
+        if (text === 'First.') await new Promise((r) => setTimeout(r, 25));
+        yield { pcm: new Float32Array([text === 'First.' ? 0.25 : 0.75]), sampleRate: POCKET_RATE };
+      },
+    }),
+  });
+  v4.open();
+  v4.say('[warm] First.');
+  v4.say('[sigh]');
+  v4.say('Second.');
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(seen, ['First.', 'Second.'], 'strips cues, skips bare cue, and begins before end()');
+  assert.deepEqual(order, [8192, 24575], 'emits audio in sentence order even before end()');
+  await v4.end();
+}
 console.log('pocketvoice: ok');

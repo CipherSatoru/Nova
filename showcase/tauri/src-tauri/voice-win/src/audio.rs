@@ -46,7 +46,7 @@ impl Resampler {
     }
 }
 
-/// Where captured audio goes: the take buffer (16 kHz mono) and level events.
+/// Where captured audio goes: the take buffer (16 kHz mono) or 20 ms Live PCM frames, and level events.
 pub struct Sink {
     buf: Arc<Mutex<Vec<f32>>>,
     tx: Sender<Ev>,
@@ -54,11 +54,17 @@ pub struct Sink {
     channels: usize,
     mono: Vec<f32>,
     out: Vec<f32>,
+    live_pcm: bool,
+    live_bytes: Vec<u8>,
 }
 
 impl Sink {
     pub fn new(buf: Arc<Mutex<Vec<f32>>>, tx: Sender<Ev>) -> Self {
-        Sink { buf, tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new() }
+        Sink { buf, tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live_pcm: false, live_bytes: Vec::new() }
+    }
+
+    pub fn new_live(tx: Sender<Ev>) -> Self {
+        Sink { buf: Arc::new(Mutex::new(Vec::new())), tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live_pcm: true, live_bytes: Vec::with_capacity(1280) }
     }
 
     fn start(&mut self, rate: u32, channels: usize) {
@@ -80,6 +86,17 @@ impl Sink {
         self.out.clear();
         if let Some(r) = self.resampler.as_mut() {
             r.push(&self.mono, &mut self.out);
+        }
+        if self.live_pcm {
+            for &s in &self.out {
+                let pcm = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                self.live_bytes.extend_from_slice(&pcm.to_le_bytes());
+            }
+            while self.live_bytes.len() >= 640 {
+                let chunk: Vec<u8> = self.live_bytes.drain(..640).collect();
+                let _ = self.tx.send(Ev::LivePcm(chunk));
+            }
+            return;
         }
         self.buf.lock().unwrap().extend_from_slice(&self.out);
         let _ = self.tx.send(Ev::Level(level));

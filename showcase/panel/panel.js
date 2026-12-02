@@ -11,23 +11,38 @@
   const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
   const hide = () => invoke('panel_hide').catch(() => {});
   // Keep the panel from hiding on focus-loss while a native <select> popup is open (GTK/WebView2 steal focus on open).
-  let selectHeld = false;
+  let selectHeld = false, clearHoldTimer = null;
   const holdPanel = (hold, refocus = false) => {
+    clearTimeout(clearHoldTimer);
+    clearHoldTimer = null;
     selectHeld = !!hold;
     invoke('panel_hold', { hold: !!hold, refocus: !!refocus }).catch(() => {});
   };
-  document.addEventListener('pointerdown', (e) => {
+  const releaseSelectHold = (delayMs = 150) => {
+    if (!selectHeld) return;
+    clearTimeout(clearHoldTimer);
+    clearHoldTimer = setTimeout(() => {
+      clearHoldTimer = null;
+      if (selectHeld) holdPanel(false, true);
+    }, delayMs);
+  };
+  const onSelectOpen = (e) => {
     if (e.target.closest?.('select')) holdPanel(true);
     else if (selectHeld) holdPanel(false, true);
-  }, true);
+  };
+  document.addEventListener('pointerdown', onSelectOpen, true);
+  document.addEventListener('mousedown', onSelectOpen, true);
   document.addEventListener('keydown', (e) => {
     const sel = e.target.closest?.('select');
     if (sel && [' ', 'Enter', 'ArrowUp', 'ArrowDown', 'F4'].includes(e.key)) holdPanel(true);
     else if (selectHeld && e.key === 'Escape') { e.preventDefault(); holdPanel(false, true); }
   }, true);
   document.addEventListener('change', (e) => {
-    if (e.target.closest?.('select')) holdPanel(false, true);
+    if (e.target.closest?.('select')) releaseSelectHold(150);
   }, true);
+  window.addEventListener('focus', () => {
+    if (selectHeld) releaseSelectHold(150);
+  });
   // An action from the menu's list. away: it happens on the desktop, so the panel steps aside first.
   const act = (id, away = false) => { if (away) hide(); send({ type: 'menu', id }); };
 
@@ -628,6 +643,8 @@
     return [head, tabPanel('model-panel', t, ...(t === 'hybrid' ? [hybrid] : t === 'crew' ? [crew] : t === 'backups' ? [backups] : [group(null, 'Which AI answers you.', null,
       select ?? el('p', { className: 'empty', textContent: 'Sign in on the Accounts tab first.' }),
       effortRow('default', model, true),
+      String(model?.id || state.model?.id || '').includes('gemini')
+        ? el('p', { className: 'note', textContent: 'Tip: Set Effort to Off for faster replies here, or switch Speaking → Voice mode → Live for real-time Gemini Live voice.' }) : null,
       toggle('Lite mode', 'For small or local models. Fewer features.', state.lite, () => act('lite'), 'lite'))]))];
   }
   // Hybrid models: a fast default for chatting, and the jobs that switch to a model picked here, then back. Shown once
@@ -796,26 +813,45 @@
     ];
   }
   // Pocket TTS lives on the existing Speaking page: streaming voices, or a cloned voice from the user's own sample.
+  let pocketSampleDraft = '';
+  function usePocketSamplePath(raw) {
+    const clean = String(raw ?? '').trim();
+    if (!clean) return note('Enter the path to a 16-bit WAV file or use Choose…', true);
+    pocketSampleDraft = '';
+    send({ type: 'panel_pocket_sample', path: clean });
+  }
   function choosePocketSample() {
     invoke('pick_voice_file', { title: 'Choose a voice sample (WAV)' }).then((file) => {
-      if (file) send({ type: 'panel_pocket_sample', path: file });
-    }).catch(() => note('Could not open the file chooser.', true));
+      if (file) usePocketSamplePath(file);
+    }).catch(() => note('Could not open the file chooser. Paste the WAV file path below instead.', true));
   }
   function pocketRows() {
     const p = state.pocket;
     const mode = p.mode === 'local' ? 'local' : 'cloud';
     const langs = mode === 'local' ? (p.languages || []) : (p.cloudLanguages || []);
     const sample = p.sample;
+    const pathInput = el('input', {
+      type: 'text', value: pocketSampleDraft, placeholder: sample ? 'Replace with another .wav path…' : '/path/to/voice-sample.wav',
+      'aria-label': 'Voice sample WAV path', autocomplete: 'off', spellcheck: false, maxLength: 1000,
+      on: {
+        input: (e) => { pocketSampleDraft = e.target.value; },
+        keydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); usePocketSamplePath(pathInput.value); } },
+      },
+    });
     return [
       el('p', { className: 'sub', textContent: 'Voice engine' }),
       picks('Voice engine', [['cloud', 'Streaming voices'], ['local', 'My voice sample']], mode, (x) => act(`pocketmode:${x}`),
         'pocketmode', { cloud: 'Built-in voices, streamed as I speak.', local: 'Clone a voice from a sample you add. Runs on this computer.' }),
       mode === 'local' ? el('div', { className: 'setting' },
         el('span', {}, 'Voice sample', el('small', { className: p.ok === false ? 'bad' : '',
-          textContent: sample ? `${sample.name || 'sample'} · ${sample.durationSec || '?'} s` : (p.message || 'No sample yet') })),
+          textContent: sample ? `${sample.name || 'sample'} · ${sample.durationSec || '?'} s` : (p.message || 'No sample yet (1–30 s clean 16-bit WAV)') })),
         el('span', { className: 'row-btns' },
           link('Choose…', choosePocketSample, { k: 'pocketsample', aria: 'Choose a voice sample' }),
           sample ? armed('Remove', 'Confirm', 'pocketsample_remove', 'pocketsample_remove', 'Remove the voice sample') : null)) : null,
+      mode === 'local' ? el('div', { className: 'keyform' },
+        el('span', { className: 'px field' }, pathInput),
+        el('button', { className: 'px btn mini', type: 'button', textContent: 'Use', 'data-k': 'pocketsample-path',
+          on: { click: () => usePocketSamplePath(pathInput.value) } })) : null,
       mode === 'local' && !sample ? el('p', { className: 'why wrap', textContent: 'Use a clean 1–30 second WAV. The sample never leaves this computer.' }) : null,
       mode === 'local' && sample ? el('p', { className: 'why wrap', textContent: 'The model downloads once on first use. After that, speech is generated on this computer.' }) : null,
       mode === 'cloud' ? el('div', { className: 'reveal', 'data-anim': 'pocket-voice' },
@@ -840,7 +876,20 @@
     return [
       group('Voice mode', 'How I talk with you.', null,
         picks('Voice mode', [['classic', 'Classic'], ['live', 'Live']], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
-          { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' })),
+          { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' }),
+        state.voiceMode === 'live' ? el('div', { className: 'setting' },
+          el('span', {}, 'Live model', el('small', { textContent: 'Which Gemini Live model runs real-time voice calls.' })),
+          el('span', { className: 'px field select' },
+            el('select', { 'aria-label': 'Gemini Live model', 'data-k': 'livemodel', on: { change: (e) => act(`livemodel:${e.target.value}`) } },
+              (state.liveModels || []).map((m) => el('option', { value: m.id, selected: m.id === state.liveModel, textContent: m.name }))))) : null,
+        state.voiceMode === 'live' ? el('div', { className: 'setting' },
+          el('span', {}, 'Live voice', el('small', { textContent: 'The voice I speak in during Gemini Live calls.' })),
+          el('span', { className: 'px field select' },
+            el('select', { 'aria-label': 'Gemini Live voice', 'data-k': 'livevoice', on: { change: (e) => act(`livevoice:${e.target.value}`) } },
+              (state.geminiVoices || []).map((v) => el('option', { value: v.id, selected: v.id === (state.liveVoice || state.geminiVoice), textContent: v.name }))))) : null,
+        state.voiceMode === 'live' && !state.geminiKey ? el('div', {},
+          el('p', { className: 'note bad', textContent: 'Gemini Live requires a Gemini API key. Save one below:' }),
+          keyForm('gemini-live', 'Gemini', (key) => send({ type: 'panel_geminikey', key }))) : null),
       group('Spoken replies', 'Hear me as well as read me.', null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
           if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }

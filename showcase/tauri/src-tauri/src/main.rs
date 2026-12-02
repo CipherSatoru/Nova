@@ -47,8 +47,73 @@ static PANEL_CLOSING: AtomicBool = AtomicBool::new(false);
 const PANEL_SHUT_MS: u64 = 150;
 /// The panel sits above the icon (a taskbar at the bottom), so it opens from its bottom edge.
 static PANEL_FROM_BOTTOM: AtomicBool = AtomicBool::new(false);
-/// True while a native <select> popup or file/folder picker owned by the panel is open, so focus loss doesn't hide it.
+/// True while a native <select> popup owned by the panel is open, so focus loss doesn't hide it.
 static PANEL_HOLD: AtomicBool = AtomicBool::new(false);
+/// True while a native file/folder picker (or its immediate focus settle) is open so blur doesn't close the panel.
+static PANEL_DIALOG_HOLD: AtomicBool = AtomicBool::new(false);
+/// Generation counter for debouncing WindowEvent::Focused(false) blur hides.
+static PANEL_BLUR_SEQ: AtomicUsize = AtomicUsize::new(0);
+/// True while Settings panel or Onboarding is visible so Linux overlays don't reclaim top-most z-order.
+static MODAL_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn modal_open() -> bool {
+    MODAL_OPEN.load(Ordering::Relaxed)
+}
+
+fn sync_modal_layers(app: &AppHandle) {
+    let open = [PANEL_LABEL, ONBOARDING_LABEL]
+        .iter()
+        .any(|l| app.get_webview_window(l).is_some_and(|w| w.is_visible().unwrap_or(false)));
+    MODAL_OPEN.store(open, Ordering::Relaxed);
+    #[cfg(target_os = "linux")]
+    for (label, w) in app.webview_windows() {
+        if is_overlay(&label) {
+            linux::keep_on_top(&w, !open);
+        } else if open && (label == PANEL_LABEL || label == ONBOARDING_LABEL) && w.is_visible().unwrap_or(false) {
+            let _ = w.set_always_on_top(true);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
+}
+
+fn send_panel_bounds(app: &AppHandle, visible: bool) {
+    if !visible {
+        to_overlays(app, &json!({ "kind": "panel_bounds", "rect": Value::Null }));
+        return;
+    }
+    let Some(pw) = app.get_webview_window(PANEL_LABEL) else {
+        to_overlays(app, &json!({ "kind": "panel_bounds", "rect": Value::Null }));
+        return;
+    };
+    let (Ok(ppos), Ok(psize)) = (pw.outer_position(), pw.outer_size()) else {
+        return;
+    };
+    let (px, py) = (ppos.x as f64, ppos.y as f64);
+    let (pwid, phei) = (psize.width as f64, psize.height as f64);
+    for (label, ow) in app.webview_windows() {
+        if !is_overlay(&label) {
+            continue;
+        }
+        let scale = ow.scale_factor().unwrap_or(1.0).max(0.1);
+        let (Ok(opos), Ok(osize)) = (ow.outer_position(), ow.outer_size()) else {
+            continue;
+        };
+        let rx = (px - opos.x as f64) / scale;
+        let ry = (py - opos.y as f64) / scale;
+        let rw = pwid / scale;
+        let rh = phei / scale;
+        let ow_css = osize.width as f64 / scale;
+        let oh_css = osize.height as f64 / scale;
+        let rect = if rx + rw > 0.0 && ry + rh > 0.0 && rx < ow_css && ry < oh_css {
+            json!([rx, ry, rw, rh])
+        } else {
+            Value::Null
+        };
+        let msg = json!({ "kind": "panel_bounds", "rect": rect });
+        let _ = ow.eval(format!("window.__novaHost&&__novaHost({msg})"));
+    }
+}
 
 fn panel_open_js() -> String {
     format!("window.__panelOpen&&__panelOpen({})", PANEL_FROM_BOTTOM.load(Ordering::SeqCst))
@@ -595,6 +660,8 @@ fn relaunch(app: AppHandle) {
 #[tauri::command]
 fn panel_hide(app: AppHandle) {
     PANEL_HOLD.store(false, Ordering::SeqCst);
+    PANEL_DIALOG_HOLD.store(false, Ordering::SeqCst);
+    PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
     hide_panel(&app, "panel");
 }
 
@@ -602,6 +669,7 @@ fn panel_hide(app: AppHandle) {
 #[tauri::command]
 fn panel_hold(app: AppHandle, hold: bool, refocus: Option<bool>) {
     PANEL_HOLD.store(hold, Ordering::SeqCst);
+    PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
     if !hold && refocus.unwrap_or(false) {
         if let Some(w) = app.get_webview_window(PANEL_LABEL) {
             if w.is_visible().unwrap_or(false) {
@@ -617,18 +685,29 @@ fn panel_hold(app: AppHandle, hold: bool, refocus: Option<bool>) {
 #[tauri::command]
 async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String>) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
+    PANEL_DIALOG_HOLD.store(true, Ordering::SeqCst);
     PANEL_HOLD.store(true, Ordering::SeqCst);
+    PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
     let mut d = app.dialog().file().set_title(title.unwrap_or_else(|| "Choose a folder".into()));
+    if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+        d = d.set_parent(&w);
+    }
     if let Some(s) = start.filter(|s| std::path::Path::new(s).is_dir()) {
         d = d.set_directory(s);
     }
     let picked = d.blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned());
+    PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
     PANEL_HOLD.store(false, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window(PANEL_LABEL) {
         if w.is_visible().unwrap_or(false) {
             let _ = w.set_focus();
         }
     }
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(220));
+        PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
+        PANEL_DIALOG_HOLD.store(false, Ordering::SeqCst);
+    });
     picked
 }
 
@@ -637,16 +716,27 @@ async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String
 #[tauri::command]
 async fn pick_voice_file(app: AppHandle, title: Option<String>) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
+    PANEL_DIALOG_HOLD.store(true, Ordering::SeqCst);
     PANEL_HOLD.store(true, Ordering::SeqCst);
+    PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
     let mut d = app.dialog().file().set_title(title.unwrap_or_else(|| "Choose a voice sample".into()));
+    if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+        d = d.set_parent(&w);
+    }
     d = d.add_filter("WAV audio", &["wav", "wave"]);
     let picked = d.blocking_pick_file().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned());
+    PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
     PANEL_HOLD.store(false, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window(PANEL_LABEL) {
         if w.is_visible().unwrap_or(false) {
             let _ = w.set_focus();
         }
     }
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(220));
+        PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
+        PANEL_DIALOG_HOLD.store(false, Ordering::SeqCst);
+    });
     picked
 }
 
@@ -656,6 +746,7 @@ fn guide_close(app: AppHandle) {
     if let Some(w) = app.get_webview_window(ONBOARDING_LABEL) {
         let _ = w.close();
     }
+    sync_modal_layers(&app);
 }
 
 /// Finishes the guide: closes it and has the Sidekick drop in right under the tray icon.
@@ -751,6 +842,7 @@ pub(crate) fn hide_panel(app: &AppHandle, why: &'static str) {
     if !w.is_visible().unwrap_or(false) || PANEL_CLOSING.swap(true, Ordering::SeqCst) {
         return;
     }
+    send_panel_bounds(app, false);
     let gen = PANEL_GEN.load(Ordering::SeqCst);
     let _ = w.eval("window.__panelShut&&__panelShut()");
     let app = app.clone();
@@ -764,6 +856,7 @@ pub(crate) fn hide_panel(app: &AppHandle, why: &'static str) {
         if let Some(w) = app.get_webview_window(PANEL_LABEL) {
             let _ = w.hide();
         }
+        sync_modal_layers(&app);
         to_sidecar(&app, &json!({ "type": "panel_closed", "why": why }));
     });
 }
@@ -820,12 +913,33 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                     let app2 = app.clone();
                     w.on_window_event(move |e| {
                         match e {
-                            tauri::WindowEvent::Focused(false) if !PANEL_HOLD.load(Ordering::SeqCst) => {
-                                *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
-                                hide_panel(&app2, "blur");
+                            tauri::WindowEvent::Focused(false)
+                                if !PANEL_HOLD.load(Ordering::SeqCst)
+                                    && !PANEL_DIALOG_HOLD.load(Ordering::SeqCst) =>
+                            {
+                                let seq = PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+                                let app3 = app2.clone();
+                                thread::spawn(move || {
+                                    thread::sleep(Duration::from_millis(140));
+                                    let app4 = app3.clone();
+                                    let _ = app3.run_on_main_thread(move || {
+                                        if PANEL_BLUR_SEQ.load(Ordering::SeqCst) != seq
+                                            || PANEL_HOLD.load(Ordering::SeqCst)
+                                            || PANEL_DIALOG_HOLD.load(Ordering::SeqCst)
+                                        {
+                                            return;
+                                        }
+                                        if let Some(pw) = app4.get_webview_window(PANEL_LABEL) {
+                                            if pw.is_visible().unwrap_or(false) && !pw.is_focused().unwrap_or(false) {
+                                                *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
+                                                hide_panel(&app4, "blur");
+                                            }
+                                        }
+                                    });
+                                });
                             }
                             tauri::WindowEvent::Focused(true) => {
-                                PANEL_HOLD.store(false, Ordering::SeqCst);
+                                PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
                             }
                             _ => {}
                         }
@@ -843,10 +957,15 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
     PANEL_FROM_BOTTOM.store(place_panel(app, &w, rect), Ordering::SeqCst);
     PANEL_GEN.fetch_add(1, Ordering::SeqCst);
     PANEL_CLOSING.store(false, Ordering::SeqCst);
+    PANEL_HOLD.store(false, Ordering::SeqCst);
+    PANEL_DIALOG_HOLD.store(false, Ordering::SeqCst);
+    PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
     let _ = w.eval(panel_open_js());
     let _ = w.show();
     let _ = w.set_focus();
     activate_window(app, PANEL_LABEL);
+    sync_modal_layers(app);
+    send_panel_bounds(app, true);
     to_sidecar(app, &json!({ "type": "panel_open" }));
 }
 
@@ -978,10 +1097,12 @@ fn open_onboarding(app: &AppHandle, mode: Option<&str>) {
     match b.build() {
         Ok(w) => {
             ONBOARDING.store(true, Ordering::Relaxed);
+            sync_modal_layers(app);
             let app2 = app.clone();
             w.on_window_event(move |e| {
                 if let tauri::WindowEvent::Destroyed = e {
                     ONBOARDING.store(false, Ordering::Relaxed);
+                    sync_modal_layers(&app2);
                     stop_perm_guide(&app2);
                     set_dock(&app2, false);
                     to_sidecar(&app2, &json!({ "type": "ob_closed" }));
@@ -1468,9 +1589,12 @@ fn watch_screens(app: AppHandle) {
             #[cfg(target_os = "linux")]
             {
                 let modal_open = [PANEL_LABEL, ONBOARDING_LABEL].iter().any(|l| app2.get_webview_window(l).is_some_and(|w| w.is_visible().unwrap_or(false)));
+                MODAL_OPEN.store(modal_open, Ordering::Relaxed);
                 for (label, w) in app2.webview_windows() {
                     if is_overlay(&label) {
                         linux::keep_on_top(&w, !modal_open);
+                    } else if modal_open && (label == PANEL_LABEL || label == ONBOARDING_LABEL) && w.is_visible().unwrap_or(false) {
+                        let _ = w.set_always_on_top(true);
                     }
                 }
             }

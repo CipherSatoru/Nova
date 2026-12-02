@@ -92,7 +92,7 @@ pub(crate) fn set_hit_rects(window: &tauri::WebviewWindow, flat: &[f64]) {
         win.input_shape_combine_region(&region, 0, 0);
         // Keep Nova floating above every other window (GNOME/Mutter can drop an always-on-top
         // XWayland window beneath a focused app; pin it explicitly here).
-        win.set_keep_above(true);
+        win.set_keep_above(!crate::modal_open());
         // No compositor (a bare X11 window manager): the transparent parts would draw black over the whole screen,
         // so the window is cut down to the same rectangles.
         if !win.screen().is_composited() {
@@ -138,7 +138,7 @@ pub(crate) fn keep_on_top(window: &tauri::WebviewWindow, raise_above: bool) {
                 win.raise();
             }
         } else {
-            win.set_keep_above(true);
+            win.set_keep_above(!crate::modal_open());
             // GNOME (Mutter) can leave the overlay under a focused app even with "above" set: restack it too.
             if raise_above {
                 win.raise();

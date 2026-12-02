@@ -39,7 +39,7 @@ import { createHermesAgent, hermesRunnable, hermesOneShot, brainModel, HERMES_PR
 import { CUSTOM_PROVIDERS, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, getModelsForProviderCustom, getModelsForProviderCustomAsync, getAuthStorageKeysCustom, normalizeCustomBaseUrl, registerCustomProviders } from './custom-providers.mjs';
 import { pocketStatus, POCKET_LANGUAGES, CLOUD_LANGUAGES, CLOUD_VOICES } from './pocketvoice.mjs';
 import { storeVoiceSample, removeVoiceSample } from './voicesample.mjs';
-import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
+import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, LIVE_MODELS, liveModelOf, liveVoiceOf, setLiveModel, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
 import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
@@ -219,6 +219,9 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
   if (saved && typeof saved === 'object' && !Array.isArray(saved)) config = { ...DEFAULTS, ...saved };
   // A look that's gone (the old blob or the anime girl) is NOVA now.
   if (!LOOKS.some(([id]) => id === config.look)) config.look = DEFAULT_LOOK;
+  if (!CLOUD_VOICES.includes(config.pocketVoiceId)) config.pocketVoiceId = 'jane';
+  const pocketAllowed = config.pocketMode === 'local' ? POCKET_LANGUAGES : CLOUD_LANGUAGES;
+  if (!pocketAllowed.includes(config.pocketLanguage)) config.pocketLanguage = pocketAllowed[0];
   // Before voices were per look: the one picked becomes the current look's.
   for (const [one, each] of [['geminiVoice', 'geminiVoices'], ['studioVoice', 'studioVoices']]) {
     if (!(one in config)) continue;
@@ -1489,7 +1492,7 @@ const liveSystem = () => { const l = livePrompt('', { live: true }); return `${s
 const liveCall = createLiveCall({
   makeBrain: async (emit) => {
     const [key] = await voiceKey('gemini').catch(() => [null]);
-    return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
+    return createLiveBrain({ emit, key, model: liveModelOf(config), voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
   },
   ui, send, ask, anim: (name) => anim(name),
   toClassic: () => switchVoiceMode('classic'),
@@ -1934,9 +1937,15 @@ async function studioReady() {
 // --- Pocket TTS settings: streaming voices, or a clone of the sample the user added ---
 function setPocketMode(mode) {
   if (mode !== 'cloud' && mode !== 'local') return;
-  if (mode === 'local' && !config.pocketVoice) { panelNote('Add a voice sample first, then I can clone it.', true); return; }
-  config.pocketMode = mode; saveConfig(); aimSpeaker('pocket');
+  config.pocketMode = mode;
+  const allowed = (mode === 'local' ? POCKET_LANGUAGES : CLOUD_LANGUAGES);
+  if (!allowed.includes(config.pocketLanguage)) config.pocketLanguage = allowed[0];
+  saveConfig(); aimSpeaker('pocket');
   menu(); if (onboarding) obState();
+  if (mode === 'local' && !config.pocketVoice) {
+    panelNote('Add a WAV voice sample below (choose a file or paste a path) to start cloning.');
+    return;
+  }
   if (tts().id === 'pocket') speakLine(mode === 'local' ? 'This is my cloned voice.' : 'This is my streaming voice.');
 }
 function setPocketLanguage(lang) {
@@ -1951,7 +1960,11 @@ function setPocketVoice(id) {
 }
 async function savePocketSample(file) {
   try {
-    const meta = await storeVoiceSample({ file, dataDir: DATA_DIR });
+    let raw = String(file ?? '').trim();
+    if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) raw = raw.slice(1, -1).trim();
+    if (raw.startsWith('~/')) raw = path.join(os.homedir(), raw.slice(2));
+    if (!raw) return panelNote('Choose a WAV file or enter its path first.', true);
+    const meta = await storeVoiceSample({ file: raw, dataDir: DATA_DIR });
     if (config.pocketVoice?.file) await removeVoiceSample({ file: config.pocketVoice.file, dataDir: DATA_DIR }).catch(() => {});
     config.pocketVoice = meta;
     config.pocketMode = 'local';
@@ -1965,7 +1978,9 @@ async function savePocketSample(file) {
 async function removePocketSample() {
   if (!config.pocketVoice) return;
   try { await removeVoiceSample({ file: config.pocketVoice.file, dataDir: DATA_DIR }); } catch (e) { panelNote(e.message, true); return; }
-  config.pocketVoice = null; config.pocketMode = 'cloud'; saveConfig(); aimSpeaker('pocket');
+  config.pocketVoice = null; config.pocketMode = 'cloud';
+  if (!CLOUD_LANGUAGES.includes(config.pocketLanguage)) config.pocketLanguage = CLOUD_LANGUAGES[0];
+  saveConfig(); aimSpeaker('pocket');
   menu(); if (onboarding) obState(); panelNote('Voice sample removed. Back to the built-in streaming voices.');
 }
 // 'default': the engine's own voice. Otherwise a saved VoiceStudio voice id; once the list is known, only those.
@@ -2429,14 +2444,16 @@ function panelState() {
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
-    voiceMode: voiceModeOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
+    voiceMode: voiceModeOf(config), liveModel: liveModelOf(config), liveModels: LIVE_MODELS, liveVoice: liveVoiceOf(config, geminiVoice()),
+    replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().id === 'voicestudio' ? studioState() : null,
     pocket: tts().id === 'pocket' ? { ok: speech.local?.ok ?? null, reason: speech.local?.reason ?? null,
-      message: speech.local?.message ?? null, mode: config.pocketMode || 'cloud', language: config.pocketLanguage || 'english',
-      voice: config.pocketVoiceId || 'jane', sample: config.pocketVoice ?? null, languages: POCKET_LANGUAGES,
+      message: speech.local?.message ?? null, mode: config.pocketMode || 'cloud',
+      language: (config.pocketMode === 'local' ? POCKET_LANGUAGES : CLOUD_LANGUAGES).includes(config.pocketLanguage) ? config.pocketLanguage : (config.pocketMode === 'local' ? POCKET_LANGUAGES[0] : CLOUD_LANGUAGES[0]),
+      voice: CLOUD_VOICES.includes(config.pocketVoiceId) ? config.pocketVoiceId : 'jane', sample: config.pocketVoice ?? null, languages: POCKET_LANGUAGES,
       cloudLanguages: CLOUD_LANGUAGES, voices: CLOUD_VOICES } : null,
     voice: VOICE_OK ? {
       on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, mute: config.muteWhileTalking !== false, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: !!config.wakeWord, wakeName: wakeName(config),
@@ -2458,9 +2475,9 @@ function panelState() {
 const SPEECH_LANGS = ['auto', 'en-US', 'ar-SA', 'he-IL', 'es-ES', 'fr-FR', 'de-DE', 'it-IT', 'pt-BR', 'ja-JP', 'ko-KR', 'zh-CN', 'hi-IN'];
 const speechLangId = () => (SPEECH_LANGS.includes(config.speechLang) ? config.speechLang : 'auto');
 let langInfo = null; // what the voice helper settled on for it: { id, engine, online }
-// Live mode on the Mac runs the helper even with Classic talking off: a call needs its chord and its mic, not the
+// Live mode runs the voice helper even with Classic talking off: a call needs its hotkey and its mic, not the
 // speech model (in Live the helper has no takes; its wake word opens a call, live_wake).
-const liveTalk = () => MAC && voiceModeOf(config) === 'live';
+const liveTalk = () => VOICE_OK && voiceModeOf(config) === 'live';
 const voiceConfig = () => {
   send({ type: 'voice_config', enabled: VOICE_OK && (liveTalk() || (config.voice && voiceReady())), mute: config.muteWhileTalking !== false, sound: !!config.sound, wake: WAKE_OK && !!config.wakeWord, wakeName: config.wakeName || '', lang: MAC ? speechLangId() : 'auto', live: voiceModeOf(config) === 'live', ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) });
   // The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.
@@ -2556,6 +2573,11 @@ async function onCli(action) {
   if (action === 'list') return showList({ seconds: 20, toggle: true });
   if (action === 'ask') return onMenu('ask');
   if (action !== 'talk' || !VOICE_OK) return;
+  if (voiceModeOf(config) === 'live') {
+    if (!liveCall.open) { interruptQuietly('live'); speech.stop(); }
+    liveCall.toggle().catch((e) => console.error('live', e));
+    return;
+  }
   if (!config.voice) return say(`Voice is off. Switch it on on the Listening page in ${PANEL}.`, 'happy');
   if (!voiceReady()) return startVoiceDownload();
   send({ type: 'talk_toggle' });
@@ -2709,6 +2731,11 @@ async function onMenu(id, via) {
   else if (id.startsWith('pocketvoice:')) setPocketVoice(id.slice(11));
   else if (id === 'pocketsample_remove') removePocketSample();
   else if (id.startsWith('geminivoice:')) setGeminiVoice(id.slice(12));
+  else if (id.startsWith('livemodel:')) {
+    if (setLiveModel(config, id.slice(10))) { liveCall.hangUp('switch'); saveConfig(); menu(); }
+  } else if (id.startsWith('livevoice:')) {
+    if (setLiveVoice(config, id.slice(10), GEMINI_VOICES)) { liveCall.hangUp('switch'); saveConfig(); menu(); if (onboarding) obState(); }
+  }
   else if (id.startsWith('studiovoice:')) setStudioVoice(id.slice(12));
   else if (id === 'voicestudio_check') { await speech.checkLocal(); menu(); if (onboarding) obState(); }
   else if (id.startsWith('geminimodel:') && GEMINI_CHOICES.some((c) => c.id === id.slice(12))) {

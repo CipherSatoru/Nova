@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_VOICE_MODE, DEFAULT_LIVE_MODEL, voiceModeOf, setVoiceMode, liveVoiceOf, setLiveVoice } from '../voicemode.mjs';
+import { DEFAULT_VOICE_MODE, DEFAULT_LIVE_MODEL, LIVE_MODELS, voiceModeOf, setVoiceMode, liveModelOf, setLiveModel, liveVoiceOf, setLiveVoice } from '../voicemode.mjs';
 import { GEMINI_VOICES } from '../gemini.mjs';
 
 const src = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
@@ -78,4 +78,16 @@ assert.match(rl, /\$\('gvoice'\)\.value = state\.liveVoice/);
 assert.match(guide, /if \(replies\.live\(\)\) \{ state\.liveVoice = v; send\(\{ type: 'ob_livevoice', voice: v \}\); \}/);
 assert.match(page, /<p class="lead" id="voice-lead">/);
 assert.match(src('../../../onboarding/onboarding.css'), /\.rows\[hidden\] \{ display: none; \}/, 'Live hides the mic rows (a grid ignores hidden)');
+
+// Live model picker and cross-platform liveTalk support.
+assert.ok(LIVE_MODELS.some((m) => m.id === DEFAULT_LIVE_MODEL));
+const lm = {};
+assert.equal(liveModelOf(lm), DEFAULT_LIVE_MODEL);
+assert.equal(setLiveModel(lm, LIVE_MODELS[1].id), true);
+assert.equal(liveModelOf(lm), LIVE_MODELS[1].id);
+assert.equal(setLiveModel(lm, 'not-a-live-model'), false);
+assert.equal(liveModelOf(lm), LIVE_MODELS[1].id);
+assert.match(side, /const liveTalk = \(\) => VOICE_OK && voiceModeOf\(config\) === 'live'/);
+assert.match(panel, /data-k': 'livemodel'/);
+assert.match(panel, /data-k': 'livevoice'/);
 console.log('voice mode tests: passed');

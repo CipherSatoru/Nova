@@ -61,7 +61,17 @@ export function hermesRunnable(env = process.env) {
 
 export function resetHermesProbe() { probe = null; }
 
-export const hermesHome = (env = process.env) => env.HERMES_HOME || path.join(os.homedir(), 'Nova', '.hermes');
+const hasHermesConfig = (dir) => ['config.yaml', 'auth.json', '.env'].some((f) => fs.existsSync(path.join(dir, f)));
+
+export const hermesHome = (env = process.env) => {
+  if (env.HERMES_HOME) return env.HERMES_HOME;
+  const root = env.HOME || env.USERPROFILE || os.homedir();
+  const novaHome = path.join(root, 'Nova', '.hermes');
+  if (hasHermesConfig(novaHome)) return novaHome;
+  const userHome = path.join(root, '.hermes');
+  if (fs.existsSync(userHome)) return userHome;
+  return novaHome;
+};
 
 /** The identity skill Hermes loads on every Nova turn. Written once, checked by hash so updates land on restart. */
 export function ensureHermesSkill({ home = hermesHome(), name = ASSISTANT_NAME } = {}) {
@@ -137,16 +147,23 @@ export function createHermesAgent({ cwd = os.homedir(), allowActions = false, si
     const args = baseArgs(text, { allowActions, image: temp, session, skill: writePath.ok ? skill : null });
     log('hermes_start', { chars: text.length, allowActions, image: !!temp, model });
     child = spawn(exe, args, { cwd, env: { ...process.env, HERMES_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stderr = '', result = null, answer = '';
+    let stderr = '', plainOut = '', result = null, answer = '';
     const onAbort = () => { aborted = true; if (child && !child.killed) child.kill('SIGTERM'); };
     current?.addEventListener?.('abort', onAbort, { once: true });
     if (current?.aborted) onAbort();
     child.stderr.on('data', (d) => { stderr += String(d).slice(-4000); });
     const lines = createInterface({ input: child.stdout });
+    const failMessage = (errText, code) => {
+      const combined = `${plainOut}\n${stderr}`.trim();
+      if (/hermes setup|credentials or agent init failed|no api keys or providers/i.test(`${errText ?? ''}\n${combined}`)) {
+        return 'Hermes is not configured yet. Run "hermes setup" or "hermes model" in a terminal, or pick another model in Settings.';
+      }
+      return errText || combined.slice(-300) || `Hermes exited ${code ?? 1}`;
+    };
     try {
       for await (const line of lines) {
         let e;
-        try { e = JSON.parse(line); } catch { continue; }
+        try { e = JSON.parse(line); } catch { if (line.trim()) plainOut += `${line}\n`; continue; }
         if (e.type === 'text' && e.text) {
           answer += e.text;
           yield { type: 'text_delta', text: e.text };
@@ -159,12 +176,19 @@ export function createHermesAgent({ cwd = os.homedir(), allowActions = false, si
             result: String(e.output ?? ''), isError: !!e.is_error, durationMs: e.duration_ms };
         } else if (e.type === 'result') {
           result = e;
+          if (!answer && typeof e.text === 'string' && e.text) {
+            answer = e.text;
+            yield { type: 'text_delta', text: e.text };
+          }
+          if ((e.error || (typeof e.exit_code === 'number' && e.exit_code !== 0)) && !answer.trim()) {
+            throw new Error(failMessage(e.error, e.exit_code));
+          }
           yield { type: 'turn_end', stopReason: 'stop', usage: {
             inputTokens: e.tokens?.input ?? 0, outputTokens: e.tokens?.output ?? 0,
             cacheRead: e.tokens?.cache_read ?? 0, cacheWrite: e.tokens?.cache_write ?? 0,
           } };
         } else if (e.type === 'error') {
-          throw new Error(e.message || e.error || 'Hermes reported an error');
+          throw new Error(failMessage(e.message || e.error || 'Hermes reported an error', 1));
         }
       }
       const code = await new Promise((resolve) => {
@@ -172,7 +196,7 @@ export function createHermesAgent({ cwd = os.homedir(), allowActions = false, si
         else child.on('close', resolve);
       });
       if (answer.trim()) messages.push({ role: 'assistant', content: answer });
-      if (!result && !aborted && code !== 0) throw new Error(`Hermes exited ${code}: ${stderr.trim().slice(-300) || 'no output'}`);
+      if (!result && !aborted && code !== 0) throw new Error(failMessage(null, code));
       if (!result && !aborted) throw new Error('Hermes returned no result event');
       log('hermes_done', { ms: result?.duration_ms ?? null, session: result?.session_id ?? null, chars: answer.length });
     } finally {
@@ -212,6 +236,7 @@ export async function hermesOneShot({ system, text, signal, exe = executable(), 
     for (const line of d.split('\n')) {
       let e; try { e = JSON.parse(line); } catch { continue; }
       if (e.type === 'text' && e.text) out += e.text;
+      else if (e.type === 'result' && !out && e.text) out = e.text;
     }
   });
   child.stderr.on('data', (d) => { err += d.slice(-2000); });

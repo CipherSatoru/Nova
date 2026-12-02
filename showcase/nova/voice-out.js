@@ -53,12 +53,18 @@
 
   const play = (m) => {
     const a = ctx();
-    if (m.id !== id) { stop(); id = m.id; secs = 0; sched = []; if (!late) lead = Math.max(LEAD, lead * 0.75); late = false; }
+    const fresh = m.id !== id;
+    if (fresh) { stop(); id = m.id; secs = 0; sched = []; if (!late) lead = Math.max(LEAD, lead * 0.75); late = false; }
     const b = pcm(m.pcm, m.rate || 44100), s = a.createBufferSource();
     s.buffer = b; s.connect(out);
     const now = a.currentTime;
-    // A new reply fades in over 30 ms (a replaced reply's tail never plays at full level).
-    if (!live.length) { out.gain.cancelScheduledValues(now); out.gain.setValueAtTime(0, now); out.gain.linearRampToValueAtTime(1, now + 0.03); }
+    // A new reply fades in over 30 ms (a replaced reply's tail never plays at full level). Don't duck mid-reply if
+    // live briefly emptied between chunks, which causes audible clicks on streamed audio.
+    if (fresh || !live.length && (!endAt || now > endAt + 0.08)) {
+      out.gain.cancelScheduledValues(now);
+      out.gain.setValueAtTime(fresh ? 0 : out.gain.value, now);
+      out.gain.linearRampToValueAtTime(1, now + 0.03);
+    }
     const gap = endAt ? now - endAt : 0; // > 0: what was queued has already played out
     let cushion = LEAD;
     if (ADAPT && gap > 0 && gap < JITTER) { late = true; lead = Math.min(MAX_LEAD, lead * 2); cushion = lead; }

@@ -236,7 +236,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     };
     const LocalImpl = pocket ? PocketVoiceImpl : LocalVoiceImpl;
     v = new LocalImpl({
-      ...(pocket ? { ...pocketOpts, voicePath: localVoice, voice: localVoice } : { voice: localVoice }),
+      ...(pocket ? { ...pocketOpts, voicePath: localVoice } : { voice: localVoice }),
       onAudio: (pcm, rate) => {
         if (done) return;
         if (!heard) { heard = true; log('speech_first_audio', { id, provider: pocket ? 'pocket' : 'voicestudio', ms: Date.now() - t0 }); if (local && !local.ok) checkLocal(); } // working again: refresh the panel's status

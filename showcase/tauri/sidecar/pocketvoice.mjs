@@ -7,8 +7,14 @@ import fs from 'node:fs';
 export const POCKET_RATE = 24_000;
 export const POCKET_LANGUAGES = ['english_2026-04', 'french_24l', 'german_24l', 'spanish_24l', 'italian_24l', 'portuguese_24l'];
 export const CLOUD_LANGUAGES = ['english', 'french', 'german', 'spanish', 'portuguese', 'italian', 'dutch'];
-export const CLOUD_VOICES = ['jane', 'alba', 'amy', 'ash', 'brian', 'cora', 'dan', 'dora', 'elliot', 'emil', 'estelle',
-  'evie', 'harper', 'jason', 'jenny', 'keith', 'linda', 'lucas', 'martha', 'miles', 'nina', 'oliver', 'paige', 'samantha'];
+// Matches pocket-tts's actual Kyutai API voice catalog (pocket-tts/dist/voices.js).
+export const CLOUD_VOICES = ['jane', 'alba', 'bill_boerst', 'caro_davy', 'peter_yearsley', 'stuart_bell',
+  'anna', 'azelma', 'charles', 'eponine', 'eve', 'fantine', 'george', 'mary', 'michael', 'paul', 'vera', 'jean',
+  'daan', 'estelle', 'giovanni', 'juergen', 'lola', 'rafael'];
+
+const MAX_IN_FLIGHT = 3;
+// Voice cues ([warm], [laughing]) are Fish Audio's; Pocket TTS would read them out or fail on bare cues.
+export const plain = (text) => String(text ?? '').replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
 
 const reason = (e) => {
   const code = e?.code || '';
@@ -43,7 +49,8 @@ export class PocketVoice {
     this.mode = mode === 'local' ? 'local' : 'cloud';
     this.language = language || (this.mode === 'local' ? POCKET_LANGUAGES[0] : 'english');
     this.voicePath = voicePath;
-    this.voice = this.mode === 'local' ? voicePath : (voice || cloudVoice || 'jane');
+    const rawVoice = voice || cloudVoice || 'jane';
+    this.voice = this.mode === 'local' ? voicePath : (CLOUD_VOICES.includes(rawVoice) ? rawVoice : 'jane');
     this.cacheDir = cacheDir;
     this.numThreads = numThreads;
     this.lowMemory = lowMemory;
@@ -52,28 +59,55 @@ export class PocketVoice {
     this.onAudio = onAudio; this.onEnd = onEnd; this.onError = onError;
     this.loadImpl = loadImpl; this.importImpl = importImpl || ((spec) => import(spec));
     this.state = 'idle';
-    this.queue = [];
+    this.jobs = [];
+    this.head = 0;
+    this.ending = false;
+    this.heard = false;
+    this.failed = false;
     this.tts = null;
     this.loading = null;
     this.aborted = false;
+    this._doneResolve = null;
+    this._done = new Promise((r) => { this._doneResolve = r; });
+  }
+
+  _resolveDone() {
+    this._doneResolve?.();
+    this._doneResolve = null;
   }
 
   open() {
     if (this.state !== 'idle') return this;
     this.state = 'open';
     if (this.mode === 'local' && !this.voicePath) {
-      this.onError({ code: 'AUDIO_DECODE_FAILED', message: 'Add a voice sample in Settings → Speaking first.' });
+      this.failed = true;
       this.state = 'done';
+      this.onError({ code: 'AUDIO_DECODE_FAILED', reason: 'sample', message: 'Add a voice sample in Settings → Speaking first.' });
+      this._resolveDone();
       return this;
     }
     if (this.mode === 'local' && this.voicePath && !fs.existsSync(this.voicePath)) {
-      this.onError({ code: 'AUDIO_DECODE_FAILED', message: 'The voice sample file is missing. Choose another one.' });
+      this.failed = true;
       this.state = 'done';
+      this.onError({ code: 'AUDIO_DECODE_FAILED', reason: 'sample', message: 'The voice sample file is missing. Choose another one.' });
+      this._resolveDone();
       return this;
     }
-    this.loading = this.load().then((tts) => { if (!this.aborted) this.tts = tts; return tts; }, (e) => {
-      this.state = 'done';
-      this.onError({ code: e?.code, message: reason(e) });
+    this.loading = this.load().then((tts) => {
+      if (!this.aborted && this.state !== 'done') {
+        this.tts = tts;
+        this.pump();
+      } else {
+        try { tts?.close?.(); } catch {}
+      }
+      return tts;
+    }, (e) => {
+      if (!this.aborted && this.state !== 'done') {
+        this.failed = true;
+        this.state = 'done';
+        this.onError({ code: e?.code, message: reason(e), heard: false });
+      }
+      this._resolveDone();
       return null;
     });
     return this;
@@ -100,37 +134,95 @@ export class PocketVoice {
   }
 
   say(text) {
-    if (this.state === 'done' || this.aborted) return;
-    const s = String(text ?? '').trim();
-    if (s) this.queue.push(s);
+    if (this.state !== 'open' || this.ending || this.aborted) return;
+    const s = plain(text);
+    if (!s || !/[\p{L}\p{N}]/u.test(s)) return;
+    this.jobs.push({ text: s, chunks: [], state: 'waiting' });
+    this.pump();
+  }
+
+  pump() {
+    if (!this.tts || this.aborted || this.state !== 'open') return;
+    const limit = this.mode === 'cloud' ? MAX_IN_FLIGHT : 1;
+    let running = this.jobs.filter((j) => j.state === 'running').length;
+    for (const j of this.jobs) {
+      if (running >= limit) break;
+      if (j.state === 'waiting') { running++; this.runJob(j); }
+    }
+    this.drain();
+  }
+
+  async runJob(j) {
+    j.state = 'running';
+    try {
+      for await (const chunk of this.tts.stream(j.text)) {
+        if (this.aborted || this.state === 'done') return;
+        if (chunk?.pcm?.length) {
+          j.chunks.push({ pcm: pcm16(chunk.pcm), rate: chunk.sampleRate || POCKET_RATE });
+          this.drain();
+        }
+      }
+      if (this.aborted || this.state === 'done') return;
+      j.state = 'done';
+      this.pump();
+      this.drain();
+    } catch (e) {
+      if (this.aborted || this.state === 'done') return;
+      this.failed = true;
+      this.state = 'done';
+      this.onError({ code: e?.code, message: reason(e), heard: this.heard });
+      this.close();
+      this._resolveDone();
+    }
+  }
+
+  drain() {
+    while (!this.aborted && this.state !== 'done' && this.head < this.jobs.length) {
+      const j = this.jobs[this.head];
+      for (const { pcm, rate } of j.chunks.splice(0)) {
+        this.heard = true;
+        this.onAudio(pcm, rate);
+      }
+      if (j.state !== 'done') return;
+      this.head++;
+    }
+    if (this.ending && !this.aborted && this.state !== 'done' && this.head >= this.jobs.length) {
+      this.state = 'done';
+      this.onEnd();
+      this.close();
+      this._resolveDone();
+    }
   }
 
   async end() {
-    if (this.state !== 'open') return;
-    this.state = 'draining';
+    if (this.state !== 'open' || this.ending) return this._done;
+    this.ending = true;
     try {
       await this.loading;
-      if (this.aborted || !this.tts) { this.state = 'done'; if (!this.aborted) this.onError({ message: 'The voice engine did not start.' }); return; }
-      for (const text of this.queue.splice(0)) {
-        if (this.aborted) break;
-        for await (const chunk of this.tts.stream(text)) {
-          if (this.aborted) break;
-          if (chunk?.pcm?.length) this.onAudio(pcm16(chunk.pcm), chunk.sampleRate || POCKET_RATE);
-        }
+      if (this.aborted || this.failed || this.state === 'done') return;
+      if (!this.tts) {
+        this.state = 'done';
+        this.onError({ message: 'The voice engine did not start.', heard: this.heard });
+        this._resolveDone();
+        return;
       }
-    } catch (e) {
-      this.onError({ code: e?.code, message: reason(e), heard: true });
+      this.pump();
+      await this._done;
     } finally {
-      this.state = 'done';
-      if (!this.aborted) this.onEnd();
-      this.close();
+      if (this.state !== 'done') {
+        this.state = 'done';
+        this.close();
+        this._resolveDone();
+      }
     }
   }
 
   abort() {
     this.aborted = true;
-    this.queue.length = 0;
+    this.state = 'done';
+    this.jobs.length = 0;
     this.close();
+    this._resolveDone();
   }
 
   close() {
