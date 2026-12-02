@@ -9,57 +9,62 @@ import { agentEvents } from '../agentstream.mjs';
 import { cleanWakeName, wakeName, DEFAULT_WAKE_NAME } from '../wakename.mjs';
 import { ASSISTANT_NAME } from '../brand.mjs';
 
+// Windows can't run the fake shell-script CLI below; the pure parts are checked in the block at the end.
+const SHELL_CLI = process.platform !== 'win32';
+
+if (SHELL_CLI) {
 const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'nova-hermes-'));
-const bin = path.join(tmp, 'fake-hermes');
-fs.writeFileSync(bin, `#!/bin/sh
-cat <<'JSON'
-{"type":"system","subtype":"init","model":"","session_id":""}
-{"type":"tool_use","name":"terminal","tool_call_id":"t1","input":{"command":"echo hi"}}
-{"type":"tool_result","name":"terminal","tool_call_id":"t1","output":"hi","is_error":false}
-{"type":"text","text":"Hello "}
-{"type":"text","text":"from Nova."}
-{"type":"result","session_id":"local-test","exit_code":0,"text":"Hello from Nova.","tokens":{"input":10,"output":5}}
-JSON
-`, { mode: 0o700 });
-const env = { ...process.env, NOVA_HERMES_BIN: bin, HERMES_HOME: tmp };
-
-assert.equal(ASSISTANT_NAME, 'Nova');
-assert.equal(DEFAULT_WAKE_NAME, 'Nova');
-assert.equal(wakeName({ wakeName: 'Friday' }), 'Nova');
-assert.deepEqual(cleanWakeName('Friday'), { ok: false, why: "The name is fixed at setup: Nova. It can't be changed here." });
-assert.deepEqual(cleanWakeName('hey Nova'), { ok: true, name: '' });
-
-resetHermesProbe();
-assert.equal(hermesRunnable(env), true);
-const skill = ensureHermesSkill({ home: tmp });
-assert.equal(skill.ok, true);
-assert.match(fs.readFileSync(skill.file, 'utf8'), /You are Nova/);
-const hashBefore = fs.readFileSync(skill.file, 'utf8');
-ensureHermesSkill({ home: tmp });
-assert.equal(fs.readFileSync(skill.file, 'utf8'), hashBefore, 'the skill is stable across writes');
-
-const agent = createHermesAgent({ exe: bin, home: tmp, cwd: tmp, log: () => {} });
-const events = [];
-for await (const e of agent.prompt('Say hello')) events.push(e);
-assert.deepEqual(events.filter((e) => e.type === 'text_delta').map((e) => e.text), ['Hello ', 'from Nova.']);
-assert.equal(events.filter((e) => e.type === 'tool_call_start').length, 1);
-assert.equal(events.filter((e) => e.type === 'tool_call_end').length, 1);
-assert.equal(events.at(-1).type, 'turn_end');
-assert.equal(events.at(-1).usage.outputTokens, 5);
-assert.equal(agent.provider, HERMES_PROVIDER);
-const msgs = agent.getMessages();
-assert.equal(msgs.at(-1).role, 'assistant');
-assert.equal(msgs.at(-1).content, 'Hello from Nova.');
-
-const one = await hermesOneShot({ system: 'Be brief.', text: 'Say hi', exe: bin, home: tmp });
-assert.equal(one, 'Hello from Nova.');
-
-const streamed = createHermesAgent({ exe: bin, home: tmp, cwd: tmp, log: () => {} });
-const seen = [];
-for await (const e of agentEvents(streamed.prompt('Again'))) seen.push(e.type);
-assert.ok(seen.includes('text_delta') && seen.includes('turn_end'), 'works through the request loop adapter');
-
-await fsp.rm(tmp, { recursive: true, force: true });
+  const bin = path.join(tmp, 'fake-hermes');
+  fs.writeFileSync(bin, `#!/bin/sh
+  cat <<'JSON'
+  {"type":"system","subtype":"init","model":"","session_id":""}
+  {"type":"tool_use","name":"terminal","tool_call_id":"t1","input":{"command":"echo hi"}}
+  {"type":"tool_result","name":"terminal","tool_call_id":"t1","output":"hi","is_error":false}
+  {"type":"text","text":"Hello "}
+  {"type":"text","text":"from Nova."}
+  {"type":"result","session_id":"local-test","exit_code":0,"text":"Hello from Nova.","tokens":{"input":10,"output":5}}
+  JSON
+  `, { mode: 0o700 });
+  const env = { ...process.env, NOVA_HERMES_BIN: bin, HERMES_HOME: tmp };
+  
+  assert.equal(ASSISTANT_NAME, 'Nova');
+  assert.equal(DEFAULT_WAKE_NAME, 'Nova');
+  assert.equal(wakeName({ wakeName: 'Friday' }), 'Nova');
+  assert.deepEqual(cleanWakeName('Friday'), { ok: false, why: "The name is fixed at setup: Nova. It can't be changed here." });
+  assert.deepEqual(cleanWakeName('hey Nova'), { ok: true, name: '' });
+  
+  resetHermesProbe();
+  assert.equal(hermesRunnable(env), true);
+  const skill = ensureHermesSkill({ home: tmp });
+  assert.equal(skill.ok, true);
+  assert.match(fs.readFileSync(skill.file, 'utf8'), /You are Nova/);
+  const hashBefore = fs.readFileSync(skill.file, 'utf8');
+  ensureHermesSkill({ home: tmp });
+  assert.equal(fs.readFileSync(skill.file, 'utf8'), hashBefore, 'the skill is stable across writes');
+  
+  const agent = createHermesAgent({ exe: bin, home: tmp, cwd: tmp, log: () => {} });
+  const events = [];
+  for await (const e of agent.prompt('Say hello')) events.push(e);
+  assert.deepEqual(events.filter((e) => e.type === 'text_delta').map((e) => e.text), ['Hello ', 'from Nova.']);
+  assert.equal(events.filter((e) => e.type === 'tool_call_start').length, 1);
+  assert.equal(events.filter((e) => e.type === 'tool_call_end').length, 1);
+  assert.equal(events.at(-1).type, 'turn_end');
+  assert.equal(events.at(-1).usage.outputTokens, 5);
+  assert.equal(agent.provider, HERMES_PROVIDER);
+  const msgs = agent.getMessages();
+  assert.equal(msgs.at(-1).role, 'assistant');
+  assert.equal(msgs.at(-1).content, 'Hello from Nova.');
+  
+  const one = await hermesOneShot({ system: 'Be brief.', text: 'Say hi', exe: bin, home: tmp });
+  assert.equal(one, 'Hello from Nova.');
+  
+  const streamed = createHermesAgent({ exe: bin, home: tmp, cwd: tmp, log: () => {} });
+  const seen = [];
+  for await (const e of agentEvents(streamed.prompt('Again'))) seen.push(e.type);
+  assert.ok(seen.includes('text_delta') && seen.includes('turn_end'), 'works through the request loop adapter');
+  
+  await fsp.rm(tmp, { recursive: true, force: true });
+}
 console.log('hermes: ok');
 
 // The menu and panel see Hermes as a model (getModel() doesn't know it), so the status isn't "Not signed in".
