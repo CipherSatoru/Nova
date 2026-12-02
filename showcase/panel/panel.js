@@ -527,7 +527,9 @@
   // Settings, one page per concern.
   const SIZE_TIPS = { default: 'My full size.', small: 'Half my size, so I take less of your screen.', cursor: 'I become a little arrow pointer, like your cursor.' };
   // The runnable models, one optgroup per signed-in provider, values 'provider:modelId'; `current` is the selected one ('' for none).
-  const modelOptgroups = (current) => state.providers.filter((p) => p.on).map((p) => el('optgroup', { label: p.label },
+  // Hermes (the built-in brain) is offered only for the default model; hybrid, backups and subagents need an API model.
+  const cloudOn = () => state.providers.some((p) => p.on && p.id !== 'hermes');
+  const modelOptgroups = (current, withHermes = false) => state.providers.filter((p) => p.on && (withHermes || p.id !== 'hermes')).map((p) => el('optgroup', { label: p.label },
     p.models.map((m) => el('option', { value: `${p.id}:${m.id}`, textContent: m.name, selected: `${p.id}:${m.id}` === current }))));
   // The model a 'provider:modelId' names (undefined when it isn't listed), and its display name (the raw id when it isn't).
   const findModel = (v) => {
@@ -581,11 +583,11 @@
     const select = on.length ? el('span', { className: 'px field select' },
       el('select', { 'aria-label': 'Model', 'data-k': 'model', on: { change: (e) => act(`model:${e.target.value}`) } },
         model ? null : el('option', { value: '', textContent: 'Pick a model', disabled: true, selected: true }),
-        modelOptgroups(model))) : null;
+        modelOptgroups(model, true))) : null;
     // The accounts, then each local server (Ollama, LM Studio, the ones added) and the Add a server row.
     const servers = state.localServers ?? [];
     if (ui.addSent != null && servers.length > ui.addSent) { ui.addSent = null; ui.add = { label: '', url: '', key: '', images: false }; if (ui.key === ADD) ui.key = null; }
-    const accounts = [...state.providers.filter((p) => p.id !== 'local' && (p.on || p.method)), ...servers.map((x) => ({ ...x, server: true })), { id: ADD, add: true }];
+    const accounts = [...state.providers.filter((p) => p.id !== 'local' && p.id !== 'hermes' && (p.on || p.method)), ...servers.map((x) => ({ ...x, server: true })), { id: ADD, add: true }];
     const { box, nav } = paged('accounts', accounts, (p) => (p.add ? addServerRow() : p.server ? serverRow(p) : el('li', { className: `acct${ui.key === p.id ? ' open' : ''}` },
       el('div', { className: 'setting' },
         // Connected: a lit dot by the name, its word in a tooltip (and for screen readers).
@@ -614,7 +616,7 @@
   // an account is signed in. Each job's value is '' (the default model) or 'provider:modelId'.
   function hybridGroup() {
     const h = state.hybrid;
-    if (!h || !state.providers.some((p) => p.on)) return null;
+    if (!h || !cloudOn()) return null;
     // The master switch: off leaves only the title, description and switch; on shows the job rows as well.
     const on = !!h.on;
     return el('div', { className: 'group' },
@@ -634,7 +636,7 @@
   // is signed in. state.fallbacks.slots are the first and second backup ('' or 'provider:modelId').
   function fallbackGroup() {
     const f = state.fallbacks;
-    if (!f || !state.providers.some((p) => p.on)) return null;
+    if (!f || !cloudOn()) return null;
     // The master switch: off leaves only the title, description and switch; on shows the backups and their status.
     const on = !!f.on;
     const slots = f.slots ?? ['', ''];
@@ -670,7 +672,7 @@
   };
   function subagentGroup() {
     const sa = state.subagents;
-    if (!sa || (!state.providers.some((p) => p.on) && !sa.codex?.ok)) return null;
+    if (!sa || (!cloudOn() && !sa.codex?.ok)) return null;
     const on = !!sa.on, hybridOn = !!(state.hybrid && state.hybrid.on);
     return el('div', { className: 'group' },
       el('div', { className: 'ghead' }, el('p', { className: 'wrap', textContent: 'Specialists I hand background work to.' })),

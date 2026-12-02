@@ -18,6 +18,9 @@ const __dirname = path.dirname(__filename);
 export const HERMES_PROVIDER = 'hermes';
 export const HERMES_MODEL = 'hermes';
 export const HERMES_LABEL = 'Hermes Agent';
+/** Hermes isn't in gg-core's catalog, so getModel() can't see it: this is the model entry the menu and panel use. */
+export const HERMES_MODEL_INFO = Object.freeze({ id: HERMES_MODEL, name: HERMES_LABEL });
+export const brainModel = (provider, id, lookup) => (provider === HERMES_PROVIDER && id === HERMES_MODEL ? HERMES_MODEL_INFO : lookup(id));
 const TOOL_TIMEOUT_MS = 90_000;
 const SIDE_TIMEOUT_MS = 120_000;
 const SAFE_TOOLSETS = 'web,skills,memory,session_search';

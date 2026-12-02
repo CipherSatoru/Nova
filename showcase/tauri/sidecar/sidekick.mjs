@@ -35,7 +35,7 @@ import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions,
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
 import { ASSISTANT_NAME } from './brand.mjs';
-import { createHermesAgent, hermesRunnable, hermesOneShot, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
+import { createHermesAgent, hermesRunnable, hermesOneShot, brainModel, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
 import { CUSTOM_PROVIDERS, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, seesImagesCustom, getModelsForProviderCustom, getAuthStorageKeysCustom } from './custom-providers.mjs';
 import { pocketStatus, POCKET_LANGUAGES, CLOUD_LANGUAGES, CLOUD_VOICES } from './pocketvoice.mjs';
 import { storeVoiceSample, removeVoiceSample } from './voicesample.mjs';
@@ -480,6 +480,8 @@ async function refreshAuthNow() {
   }
   for (const k of servers().map((x) => `local:${x.id}`)) jobs.push(auth.hasCredentials(k).catch(() => false).then((ok) => { if (ok) storedKeys.add(k); else storedKeys.delete(k); }));
   await Promise.all(jobs);
+  // Hermes keeps its own credentials, so it counts as ready when its CLI runs (else it never showed in the Model page).
+  signedIn.set(HERMES_PROVIDER, !!hermesRunnable());
 }
 // The local servers: Ollama, LM Studio and the ones the user added. Their models are found when they're connected:
 // those that can see and use tools. local.windows: the context Ollama really serves each model with, measured once
@@ -594,7 +596,8 @@ const refreshCodex = () => probeCodex(resolveCodex()).then((st) => { const was =
 const crewRunnable = (p, id) => (p === 'codex' ? codexState.ok && codexModels(codexState).some((m) => m.id === id) : runnableSpec(p, id));
 const hybridActive = () => !!config.hybrid && hybridOn(config.heavy);
 const runnableSpec = (p, id) => canRun(p, id) || (p === 'local' && !!signedIn.get('local') && !!parseLocalModelId(id ?? ''));
-const modelName = (id) => getModel(id)?.name ?? getCustomModels(config.provider).find((m) => m.id === id)?.name ?? id;
+const modelOf = (id) => brainModel(config.provider, id, getModel);
+const modelName = (id) => (id === HERMES_MODEL ? HERMES_LABEL : getModel(id)?.name) ?? getCustomModels(config.provider).find((m) => m.id === id)?.name ?? id;
 const pickOf = (provider, model, slot) => ({ provider, model, spec: `${provider}:${model}`, slot });
 const defaultSpecPick = () => { const d = defaultPick ?? { provider: config.provider, model: config.model }; return pickOf(d.provider, d.model, 'default'); };
 /** The default, then the backups they set, in order: the models a request falls back through. */
@@ -2294,7 +2297,7 @@ async function saveDiagnostics() {
 
 // The right-click menu: the basics. Everything else (memory, model, settings, updates) is in the panel.
 function menu() {
-  const current = getModel(config.model);
+  const current = modelOf(config.model);
   const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${PROVIDER_LABELS[config.provider] ?? config.provider}` : 'Not signed in';
   const items = [
     { id: 'status', label: status, enabled: false },
@@ -2358,7 +2361,7 @@ function onSecondBrain(m) {
   }
 }
 function panelState() {
-  const current = getModel(config.model);
+  const current = modelOf(config.model);
   const doing = activity.doing();
   return {
     version: VERSION, whatsNewFrom: config.whatsNewFrom ?? null, os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other', snap: SNAP_OK,
@@ -2657,7 +2660,7 @@ async function onMenu(id, via) {
     config.provider = p; config.model = rest.join(':'); config.lastModels = { ...config.lastModels, [p]: config.model }; agent = null; saveConfig(); menu();
     // A small local model can't do most of what the full Nova asks of it: Lite mode is suggested (#73).
     const small = p === 'local' && !config.lite && isSmallModel(config.model);
-    say(`Switched to ${getModel(config.model)?.name ?? config.model}.${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`, small ? 'concerned' : 'happy');
+    say(`Switched to ${modelOf(config.model)?.name ?? config.model}.${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`, small ? 'concerned' : 'happy');
     if (small) panelNote('A small model like this works best with Lite mode on (just below).');
     if (p === 'local') measureLocal(config.model).catch(() => {});
   } else if (id.startsWith('write:') && HOTKEYS_OK) keysFromPanel({ write: id === 'write:off' ? 'off' : id.slice(6).split('+') }); // #65
@@ -2923,7 +2926,7 @@ async function introAnswer(text) {
 
 // ---------- setup guide ----------
 function obState() {
-  const current = getModel(config.model);
+  const current = modelOf(config.model);
   ob({
     kind: 'state',
     platform: process.platform,
