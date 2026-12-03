@@ -569,7 +569,8 @@ impl Voice {
     fn close_take(&mut self, now: f64) {
         self.stop_audio();
         let audio = std::mem::take(&mut *self.buf.lock().unwrap());
-        if !self.best.is_empty() && !self.reading && self.voice_at <= self.read_at {
+        // Only when a live read actually covered the take (read_len > 0) and nothing was said after it.
+        if !self.best.is_empty() && !self.reading && self.read_len > 0 && self.voice_at <= self.read_at {
             return self.finalize();
         }
         match &self.engine {
@@ -1372,6 +1373,7 @@ mod tests {
         v.spoke = true;
         v.voice_at = 1.0;
         v.read_at = 1.2;
+        v.read_len = 16_000;
         v.on_text(v.take, "hello world".into(), false);
         assert_eq!(v.heard_at, 1.2, "uses read_at rather than delayed inference completion time");
         // Simulate time advancing past PAUSE_ENDS without new audio after read_at.
