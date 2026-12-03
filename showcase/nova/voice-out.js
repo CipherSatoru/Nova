@@ -3,12 +3,11 @@
 // level() is the live loudness, for the body to move with the voice.
 (() => {
   const R = window.Nova;
-  const ADAPT = !!window.NOVA_LINUX;
-  const LEAD = ADAPT ? 0.2 : 0.12; // cushion before a reply's first chunk, so the next chunk is never late
+  const LEAD = 0.12; // cushion before a reply's first chunk, so the next chunk is never late
   // Linux (WebKitGTK, #80): a chunk that comes just after the audio ran out (a stream in bursts, or an audio clock
   // running ahead over Bluetooth) restarts it behind a cushion that grows each time, so the rest join up. Longer
   // pauses (a tool running) don't count; it eases back after a reply with none late. Elsewhere it stays LEAD.
-  const MAX_LEAD = 0.42, JITTER = 0.65;
+  const ADAPT = !!window.NOVA_LINUX, MAX_LEAD = 0.42, JITTER = 0.65;
   let lead = LEAD, late = false;
   let ac = null, out = null, meter = null, buf = null, id = null, endAt = 0, live = [], lv = 0;
   // How fast the voice talks (characters a second), learned from each whole reply: its audio length against how much
