@@ -1357,6 +1357,23 @@
   // before this script has run).
   window.__panelOpen();
 
+  // ---------- drag the panel ----------
+  // Drag from anywhere in the header so the panel can be moved around the screen,
+  // not locked beside the tray icon. Works on X11, Wayland and macOS.
+  let drag = false, dragStart = [0, 0];
+  const header = $('frame');
+  const ev = {
+    down: (e) => { if (e.button !== 0 || e.target.closest('button, input, select, [role="tab"], [role="radio"]')) return; drag = true; dragStart = [e.clientX, e.clientY]; e.preventDefault(); },
+    move: (e) => { if (!drag) return; header.style.cursor = 'move'; },
+    up: () => { drag = false; header.style.cursor = ''; },
+  };
+  header.addEventListener('mousedown', ev.down);
+  addEventListener('mousemove', ev.move);
+  addEventListener('mouseup', ev.up);
+  addEventListener('mouseleave', () => { drag = false; header.style.cursor = ''; });
+  // Start the actual drag when the user presses down: Tauri's drag_window follows the cursor.
+  header.addEventListener('mousedown', () => { if (!drag) return; const w = invoke('drag_window'); w.catch(() => {}); }, { once: false });
+
   // ---------------------------------------------------------------- browser preview
   function preview() {
     document.title = 'Nova panel (preview with sample data)';

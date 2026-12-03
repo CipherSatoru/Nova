@@ -307,8 +307,11 @@ export async function lookAtArea(call, area, { prepare = async () => {}, read, r
   if (typeof file !== 'string' || !file) return false;
   try {
     if (!call.open) quiet(); // opening a call: stop a Classic reply first, the same as a tap of the talk chord
-    await prepare(file);
-    await call.look(await read(file), 'image/png');
+    // On Wayland/Linux there is no hands helper to mark areas: stream the raw shot directly instead of reading
+    // a file from disk (that's what takes a physical screenshot on a real desktop).
+    const data = await prepare(file);
+    const buf = data && typeof data === 'object' && data.type === 'Buffer' ? Buffer.from(data.data) : await read(file);
+    await call.look(buf, 'image/png');
     return true;
   } finally { remove(file); }
 }

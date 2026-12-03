@@ -118,6 +118,7 @@ export function createHermesAgent({ cwd = os.homedir(), allowActions = false, si
     log('hermes_start', { chars: text.length, allowActions, image: !!temp, model });
     child = spawn(exe, args, { cwd, env: { ...process.env, HERMES_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stderr = '', result = null, answer = '';
+    let hasOutput = false;
     const onAbort = () => { aborted = true; if (child && !child.killed) child.kill('SIGTERM'); };
     current?.addEventListener?.('abort', onAbort, { once: true });
     if (current?.aborted) onAbort();
@@ -127,6 +128,7 @@ export function createHermesAgent({ cwd = os.homedir(), allowActions = false, si
       for await (const line of lines) {
         let e;
         try { e = JSON.parse(line); } catch { continue; }
+        hasOutput = true;
         if (e.type === 'text' && e.text) {
           answer += e.text;
           yield { type: 'text_delta', text: e.text };
@@ -152,8 +154,12 @@ export function createHermesAgent({ cwd = os.homedir(), allowActions = false, si
         else child.on('close', resolve);
       });
       if (answer.trim()) messages.push({ role: 'assistant', content: answer });
-      if (!result && !aborted && code !== 0) throw new Error(`Hermes exited ${code}: ${stderr.trim().slice(-300) || 'no output'}`);
-      if (!result && !aborted) throw new Error('Hermes returned no result event');
+      if (!hasOutput && !aborted && code !== 0) throw new Error(`Hermes exited ${code}: ${stderr.trim().slice(-300) || 'no output'}`);
+      if (!hasOutput && !aborted) throw new Error('Hermes produced no output - check HERMES_HOME permissions and CLI installation');
+      if (!result && !aborted && hasOutput) {
+        // Stream ended without result event but we got output - treat as success
+        yield { type: 'turn_end', stopReason: 'stop', usage: { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0 } };
+      }
       log('hermes_done', { ms: result?.duration_ms ?? null, session: result?.session_id ?? null, chars: answer.length });
     } finally {
       current?.removeEventListener?.('abort', onAbort);

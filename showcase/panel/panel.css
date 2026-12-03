@@ -267,9 +267,9 @@ html, body { height: 100%; background: transparent; }
 /* ---------- settings ---------- */
 .setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 32px; }
 /* A dropdown shrinks before its label does: OpenRouter's long model names squashed the labels to a letter (#124). */
-.setting:has(> .field.select) { grid-template-columns: minmax(min(9em, 45%), 1fr) auto; }
+.setting:has(> .field.select) { grid-template-columns: minmax(min(12em, 45%), 1fr) auto; }
 .setting > .field.select { min-width: 0; }
-.setting > .field.select select { width: 100%; text-overflow: ellipsis; }
+.setting > .field.select select { width: 100%; min-width: 10em; }
 .setting > span { min-width: 0; font-size: var(--t-body); line-height: 1.35; color: var(--ink); }
 .setting > span small { display: block; font-size: var(--t-small); line-height: 1.35; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .setting .link { white-space: nowrap; }
