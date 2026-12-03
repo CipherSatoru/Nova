@@ -405,13 +405,13 @@ fn set_typing(app: AppHandle, window: WebviewWindow, on: bool) {
     if linux::unmanaged_overlay() && was != on {
         linux::set_unmanaged(&window, !on, on);
     }
+    #[cfg(target_os = "linux")]
+    if !linux::unmanaged_overlay() {
+        linux::set_typing_focus(&window, on, is_overlay(window.label()));
+    }
     let _ = was;
     if on {
         let _ = window.set_focus();
-        #[cfg(target_os = "linux")]
-        if !linux::unmanaged_overlay() {
-            linux::activate(&window);
-        }
         // Opened from a hotkey (e.g. after an area snap), Nova isn't the active app and macOS 14+
         // ignores plain focus requests, so make the overlay key directly, then ask to activate.
         #[cfg(target_os = "macos")]
@@ -1071,6 +1071,8 @@ fn open_onboarding(app: &AppHandle, mode: Option<&str>) {
     let chat = mode == Some("chat");
     if let Some(w) = app.get_webview_window(ONBOARDING_LABEL) {
         let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_always_on_top(true);
         let _ = w.set_focus();
         activate_app(app);
         if chat {
@@ -1085,6 +1087,7 @@ fn open_onboarding(app: &AppHandle, mode: Option<&str>) {
         .resizable(false)
         .maximizable(false)
         .minimizable(false)
+        .always_on_top(true)
         .center()
         // macOS: the first click acts even while another app is active, instead of only activating Nova.
         .accept_first_mouse(true)
@@ -1097,6 +1100,8 @@ fn open_onboarding(app: &AppHandle, mode: Option<&str>) {
     match b.build() {
         Ok(w) => {
             ONBOARDING.store(true, Ordering::Relaxed);
+            let _ = w.show();
+            let _ = w.set_focus();
             sync_modal_layers(app);
             let app2 = app.clone();
             w.on_window_event(move |e| {
@@ -1124,6 +1129,10 @@ fn activate_app(app: &AppHandle) {
 }
 
 fn activate_window(app: &AppHandle, label: &str) {
+    #[cfg(target_os = "linux")]
+    if let Some(w) = app.get_webview_window(label) {
+        linux::set_typing_focus(&w, true, false);
+    }
     #[cfg(target_os = "macos")]
     {
         let ptr = app.get_webview_window(label).and_then(|w| w.ns_window().ok()).map(|p| p as usize);

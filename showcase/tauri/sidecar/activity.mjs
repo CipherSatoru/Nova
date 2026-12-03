@@ -38,6 +38,17 @@ export function describe(name, args = {}) {
     case 'use_connection': return [`Using ${short(args.server)}`, `Used ${short(args.server)}`];
     case 'schedule_job': return [`Scheduling ${short(args.title)}`, `Scheduled ${short(args.title)}`];
     case 'update_job': return args.action === 'run_now' ? ['Starting a job', 'Started a job'] : ['Updating a job', 'Updated a job'];
+    case 'animate_nova': return args.look ? [`Switching look to ${short(args.look)}`, `Switched look to ${short(args.look)}`] : ['Animating on screen', 'Animated on screen'];
+    // Hermes Agent native tool names: keep the Recent & Doing panel alive during coding and design runs.
+    case 'terminal': return ['Running a command', 'Ran a command'];
+    case 'execute_code': return ['Running code', 'Ran code'];
+    case 'patch':
+    case 'edit_file': return [`Editing ${short(base(args.path || args.file_path))}`, `Edited ${short(base(args.path || args.file_path))}`];
+    case 'skill_view': return [`Loading ${short(args.name || 'skill')}`, `Loaded ${short(args.name || 'skill')}`];
+    case 'skills_list': return ['Checking skills', 'Checked skills'];
+    case 'web_extract': return [`Reading ${host(args.url)}`, `Read ${host(args.url)}`];
+    case 'todo': return ['Planning steps', 'Updated steps'];
+    case 'delegate_task': return ['Delegating sub-task', 'Finished sub-task'];
     case 'open': {
       const t = String(args.target ?? '');
       const what = /^https?:\/\//i.test(t) ? host(t) : short(base(t));

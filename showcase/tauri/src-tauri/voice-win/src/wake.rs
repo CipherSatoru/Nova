@@ -3,8 +3,8 @@
 // count too ("Jervis", "Nova's", "Jar vis"). The name can be the user's own ("Hey Friday"); the greeting stays, so
 // the name alone in a sentence never wakes it.
 
-const GREETINGS: [&str; 7] = ["hey", "hi", "hay", "heya", "hiya", "okay", "ok"];
-const DEFAULT_NAMES: [&str; 6] = ["nova", "novah", "novo", "noah", "nover", "noa"];
+const GREETINGS: [&str; 9] = ["hey", "hi", "hay", "heya", "hiya", "okay", "ok", "hello", "yo"];
+const DEFAULT_NAMES: [&str; 8] = ["nova", "novah", "novo", "noah", "nover", "noa", "novva", "noba"];
 
 pub struct WakeWord {
     names: Vec<String>,

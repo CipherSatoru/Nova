@@ -18,11 +18,15 @@ assert.deepEqual(cleanWakeName('hey Nova'), { ok: true, name: '' });
 // Skill creation and pure model lookup work on every OS.
 {
   const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'nova-hermes-skill-'));
-  const skill = ensureHermesSkill({ home: tmp });
+  const skill = ensureHermesSkill({ home: tmp, voice: true });
   assert.equal(skill.ok, true);
-  assert.match(fs.readFileSync(skill.file, 'utf8'), /You are Nova/);
-  const hashBefore = fs.readFileSync(skill.file, 'utf8');
-  ensureHermesSkill({ home: tmp });
+  const skillText = fs.readFileSync(skill.file, 'utf8');
+  assert.match(skillText, /You are Nova/);
+  assert.match(skillText, /NEVER describe yourself as a "text-based AI"/);
+  assert.match(skillText, /remember_commitment/);
+  assert.match(skillText, /animate_nova/);
+  const hashBefore = skillText;
+  ensureHermesSkill({ home: tmp, voice: true });
   assert.equal(fs.readFileSync(skill.file, 'utf8'), hashBefore, 'the skill is stable across writes');
   await fsp.rm(tmp, { recursive: true, force: true });
 }

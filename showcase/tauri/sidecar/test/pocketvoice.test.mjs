@@ -18,7 +18,8 @@ const loadImpl = (options) => {
   assert.equal(options.mode, 'local');
   assert.equal(options.voice, sample);
   assert.equal(options.language, 'english_2026-04');
-  assert.equal(options.lowMemory, true);
+  assert.equal(options.lowMemory, false);
+  assert.ok(options.numThreads >= 2);
   return Promise.resolve({
     async *stream(text) {
       yield { pcm: new Float32Array([0, 0.5]), sampleRate: POCKET_RATE, isFirst: true, isLast: false };
@@ -33,9 +34,9 @@ const v = new PocketVoice({ mode: 'local', language: 'english_2026-04', voicePat
   onAudio: (pcm, rate) => chunks.push({ pcm, rate }), onEnd: () => end++, loadImpl });
 v.open(); v.say('One.'); v.say('Two.');
 await v.end();
-assert.equal(chunks.length, 4);
-assert.deepEqual(ints(chunks[0].pcm), [0, 16384]);
-assert.deepEqual(ints(chunks[1].pcm), [-16384]);
+assert.equal(chunks.length, 2, 'sub-second local frames coalesce into gapless sentence buffers');
+assert.deepEqual(ints(chunks[0].pcm), [0, 16384, -16384]);
+assert.deepEqual(ints(chunks[1].pcm), [0, 16384, -16384]);
 assert.equal(chunks.every((c) => c.rate === POCKET_RATE), true);
 assert.equal(end, 1);
 assert.equal(closed, 1);

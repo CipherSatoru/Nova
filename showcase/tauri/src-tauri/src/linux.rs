@@ -168,7 +168,7 @@ pub(crate) fn set_unmanaged(window: &tauri::WebviewWindow, on: bool, focus: bool
         gw.show_all();
         if focus {
             gw.present();
-            activate(&w);
+            activate_on_main(&w);
         }
     });
 }
@@ -182,19 +182,70 @@ fn activation_request() -> [u32; 5] {
     [2, 0, 0, 0, 0]
 }
 
-/// Ask the window manager to give the overlay the keyboard, as a taskbar click would. Wayland sessions too: the
-/// window is XWayland's.
+/// Ask the window manager to give the window the keyboard, as a taskbar click would. Dispatches onto the GTK
+/// main thread so `gtk_window()` always succeeds even when called from a Tauri command worker thread.
 pub(crate) fn activate(window: &tauri::WebviewWindow) {
+    let w = window.clone();
+    let _ = window.run_on_main_thread(move || activate_on_main(&w));
+}
+
+fn focus_webview(widget: &gtk::Widget) -> bool {
+    use gtk::prelude::{Cast, ContainerExt, ObjectExt, WidgetExt};
+    let ty = widget.type_().name();
+    if ty.contains("WebView") {
+        widget.set_can_focus(true);
+        widget.grab_focus();
+        return true;
+    }
+    if let Ok(container) = widget.clone().downcast::<gtk::Container>() {
+        for child in container.children() {
+            if focus_webview(&child) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Grants or releases keyboard focus on an overlay (for `nova --ask` and input bubbles) on the GTK main thread,
+/// focusing the inner WebKitWebView widget so keystrokes reach HTML inputs rather than being dropped by GtkWindow.
+pub(crate) fn set_typing_focus(window: &tauri::WebviewWindow, on: bool, overlay: bool) {
+    let w = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        use gtk::prelude::{Cast, GtkWindowExt, WidgetExt};
+        let Ok(gw) = w.gtk_window() else { return };
+        gw.set_accept_focus(on);
+        gw.set_focus_on_map(on);
+        if on {
+            if overlay {
+                gw.set_skip_taskbar_hint(false);
+            }
+            let _ = focus_webview(gw.upcast_ref::<gtk::Widget>());
+            gw.present();
+            if let Some(gdk_win) = gw.window() {
+                gdk_win.raise();
+                gdk_win.focus(0);
+            }
+            activate_on_main(&w);
+        } else if overlay {
+            gw.set_skip_taskbar_hint(true);
+        }
+    });
+}
+
+fn activate_on_main(window: &tauri::WebviewWindow) {
     use gtk::glib::prelude::ObjectExt;
     use gtk::glib::translate::ToGlibPtr;
-    use gtk::prelude::WidgetExt;
+    use gtk::prelude::{GtkWindowExt, WidgetExt};
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask};
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask, InputFocus};
     extern "C" {
         fn gdk_x11_window_get_xid(window: *mut gtk::gdk::ffi::GdkWindow) -> std::os::raw::c_ulong;
     }
     static CONN: OnceLock<Option<(x11rb::rust_connection::RustConnection, u32, u32)>> = OnceLock::new();
-    let Some(win) = window.gtk_window().ok().and_then(|g| g.window()) else { return };
+    let Ok(gw) = window.gtk_window() else { return };
+    gw.present();
+    let Some(win) = gw.window() else { return };
     if win.display().type_().name() != "GdkX11Display" {
         return;
     }
@@ -217,6 +268,7 @@ pub(crate) fn activate(window: &tauri::WebviewWindow) {
     }
     let ev = ClientMessageEvent::new(32, xid as u32, *atom, activation_request());
     let _ = conn.send_event(false, *root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev);
+    let _ = conn.set_input_focus(InputFocus::PARENT, xid as u32, x11rb::CURRENT_TIME);
     let _ = conn.flush();
 }
 
@@ -377,15 +429,80 @@ fn grab_root() -> Result<gtk::gdk_pixbuf::Pixbuf, String> {
     root.pixbuf(0, 0, root.width(), root.height()).ok_or_else(|| "the X server didn't hand over the screen".to_string())
 }
 
-/// Wayland: only the desktop's own portal may read the screen. It writes a picture and answers with a link to
-/// it; some desktops ask the user first, each time or once.
+/// Wayland: tries fast desktop-native screenshot paths first (GNOME Shell D-Bus, grim/spectacle/gnome-screenshot),
+/// then the XDG screenshot portal with a short non-interactive probe before falling back to interactive confirmation.
 fn portal_screenshot() -> Result<PathBuf, String> {
-    // zbus has no blocking API: the connection runs on the thread inside block_on, so the whole exchange,
-    // the wait for the answer included, happens in this one call.
-    zbus::block_on(portal_screenshot_async())
+    if let Some(p) = zbus::block_on(gnome_shell_screenshot_async()) {
+        return Ok(p);
+    }
+    if let Some(p) = cli_wayland_screenshot() {
+        return Ok(p);
+    }
+    if let Ok(p) = zbus::block_on(portal_screenshot_mode(false, Duration::from_millis(2500))) {
+        return Ok(p);
+    }
+    zbus::block_on(portal_screenshot_mode(true, Duration::from_secs(30)))
 }
 
-async fn portal_screenshot_async() -> Result<PathBuf, String> {
+async fn gnome_shell_screenshot_async() -> Option<PathBuf> {
+    use zbus::{Connection, Proxy};
+    let conn = within(Duration::from_millis(800), Connection::session()).await?.ok()?;
+    let proxy = within(
+        Duration::from_millis(800),
+        Proxy::new(&conn, "org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot"),
+    )
+    .await?
+    .ok()?;
+    let tmp = std::env::temp_dir().join(format!("nova-gnome-shot-{}.png", std::process::id()));
+    let tmp_str = tmp.to_string_lossy().into_owned();
+    let res: Result<(bool, String), zbus::Error> =
+        within(Duration::from_millis(1800), proxy.call("Screenshot", &(false, false, tmp_str.as_str()))).await?;
+    let res = res.ok()?;
+    let out = PathBuf::from(if res.1.is_empty() { tmp_str } else { res.1 });
+    (res.0 && out.is_file()).then_some(out)
+}
+
+fn cli_wayland_screenshot() -> Option<PathBuf> {
+    let tmp = std::env::temp_dir().join(format!("nova-cli-shot-{}.png", std::process::id()));
+    let s = tmp.to_string_lossy().into_owned();
+    let candidates: [(&str, &[&str]); 3] = [
+        ("grim", &[s.as_str()]),
+        ("spectacle", &["-b", "-n", "-o", s.as_str()]),
+        ("gnome-screenshot", &["-f", s.as_str()]),
+    ];
+    for (bin, args) in candidates {
+        let _ = std::fs::remove_file(&tmp);
+        let Ok(mut child) = std::process::Command::new(bin)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        let deadline = std::time::Instant::now() + Duration::from_millis(2200);
+        loop {
+            match child.try_wait() {
+                Ok(Some(st)) => {
+                    if st.success() && tmp.is_file() {
+                        return Some(tmp);
+                    }
+                    break;
+                }
+                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(40)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn portal_screenshot_mode(interactive: bool, limit: Duration) -> Result<PathBuf, String> {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicU32, Ordering};
     use futures_core::Stream;
@@ -403,15 +520,17 @@ async fn portal_screenshot_async() -> Result<PathBuf, String> {
     let portal = Proxy::new(&conn, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Screenshot").await.map_err(err)?;
     let mut options: HashMap<&str, V> = HashMap::new();
     options.insert("handle_token", V::from(token.as_str()));
-    options.insert("interactive", V::from(false));
+    options.insert("interactive", V::from(interactive));
     options.insert("modal", V::from(false));
-    let _handle: OwnedObjectPath = portal.call("Screenshot", &("", options)).await.map_err(|e| match e {
+    let handle_res: Result<OwnedObjectPath, zbus::Error> = within(limit, portal.call("Screenshot", &("", options)))
+        .await
+        .ok_or("The desktop didn't answer the screenshot request.")?;
+    let _handle = handle_res.map_err(|e| match e {
         zbus::Error::MethodError(..) | zbus::Error::InterfaceNotFound => NO_PORTAL.to_string(),
         e => format!("{NO_PORTAL} ({e})"),
     })?;
-    // The answer can take as long as the user takes with the desktop's "allow this?" dialog.
     let next = std::future::poll_fn(|cx| answers.as_mut().poll_next(cx));
-    let msg = within(Duration::from_secs(60), next).await.ok_or("The desktop didn't answer the screenshot request.")?.ok_or("The screenshot request was dropped.")?;
+    let msg = within(limit, next).await.ok_or("The desktop didn't answer the screenshot request.")?.ok_or("The screenshot request was dropped.")?;
     let (code, results): (u32, HashMap<String, OwnedVariant>) = msg.body().deserialize().map_err(err)?;
     if code != 0 {
         return Err(if code == 1 { "The screenshot wasn't allowed (the desktop asked, and the answer was no).".into() } else { "The desktop couldn't take the screenshot.".into() });
@@ -486,8 +605,6 @@ pub(crate) fn screenshot(app: &AppHandle, id: Value, file: String) {
     std::thread::spawn(move || {
         std::thread::sleep(CLEAR);
         let shot = portal_screenshot();
-        let app2 = app.clone();
-        let _ = app.run_on_main_thread(move || fade_overlays(&app2, 1.0));
         let r = shot.and_then(|path| {
             let loaded = gtk::gdk_pixbuf::Pixbuf::from_file(&path).map_err(|e| e.to_string());
             // The portal keeps its picture (in Pictures, on most desktops): this one was only for the question asked.
@@ -495,7 +612,14 @@ pub(crate) fn screenshot(app: &AppHandle, id: Value, file: String) {
             loaded.and_then(|p| save_fitted(&p, &file))
         });
         let app2 = app.clone();
-        let _ = app.run_on_main_thread(move || done(&app2, &id, r));
+        let _ = app.run_on_main_thread(move || {
+            let final_r = match r {
+                Ok(px) => Ok(px),
+                Err(e) => grab_root().and_then(|p| save_fitted(&p, &file)).map_err(|_| e),
+            };
+            fade_overlays(&app2, 1.0);
+            done(&app2, &id, final_r);
+        });
     });
 }
 

@@ -49,9 +49,10 @@
   // Linux: click-through by region. On Wayland the cursor can't be followed over other apps, so instead of flipping
   // the whole window as the cursor comes and goes, the page says which rectangles take clicks (Nova, its
   // bubbles, cards and buttons) and the shell makes them the window's input shape. X11 sessions work the same way.
+  let syncLinuxRects = () => {};
   if (LINUX) {
     let sent = '', sentAt = 0;
-    setInterval(() => {
+    syncLinuxRects = (force = false) => {
       if (!window.Nova?.hitTest) return;
       const rects = [];
       const grown = (r) => rects.push(Math.floor(r[0]) - 8, Math.floor(r[1]) - 8, Math.ceil(r[2]) + 16, Math.ceil(r[3]) + 16);
@@ -68,10 +69,11 @@
       if (box) rects.push(...Nova.hitRects(Nova.hitTest, [box[0] - 48, box[1] - 48, box[2] + 96, box[3] + 96]));
       const key = rects.join(','), now = performance.now();
       // Sent when it changes, and again every couple of seconds in case the window's shape was reset under it.
-      if (key === sent && now - sentAt < 2000) return;
+      if (!force && key === sent && now - sentAt < 2000) return;
       sent = key; sentAt = now;
       invoke('set_hit_rects', { rects }).catch(() => { sent = ''; });
-    }, 120);
+    };
+    setInterval(() => syncLinuxRects(false), 120);
   }
 
   let agent = null;
@@ -91,7 +93,13 @@
 
   let ask = null;
   const bar = Nova.askBar;
-  const focusField = () => { typing(true); setTimeout(() => (ask?.bar ? bar.focus() : field.focus()), 30); ask?.h.focus(true); };
+  const focusField = () => {
+    syncLinuxRects(true);
+    const grab = () => { if (ask) (ask.bar ? bar.focus() : field.focus()); };
+    typing(true).then(() => { grab(); setTimeout(grab, 45); setTimeout(grab, 150); });
+    setTimeout(grab, 25);
+    ask?.h.focus(true);
+  };
   // Enter sends and Esc closes, in the bubble's hidden input and in the field (where Shift+Enter adds a line).
   const askKey = (e, text, lines = false) => {
     if (e.key === 'Enter' && !e.isComposing && !(lines && e.shiftKey)) { e.preventDefault(); finishAsk(text); }
@@ -106,6 +114,7 @@
     field.blur(); field.value = '';
     typing(false);
     h.close();
+    syncLinuxRects(true);
     if (id) send({ type: 'answer', id, text });
     // A typed request: the capsule comes out now, not when the brain gets round to starting the turn.
     if (id && text && ask0?.bar && notchOn()) N().begin();

@@ -53,12 +53,14 @@
   style.textContent = css;
   document.head.appendChild(style);
 
-  let el = null, ta = null, on = false, draft = '', pick = false, at = [0, 0], size = [320, 38], cursor = null, openedAt = 0, cb = {};
+  let el = null, ta = null, on = false, draft = '', pick = false, at = [0, 0], size = [320, 38], cursor = null, openedAt = 0, hadInput = false, cb = {};
+  const WAYLAND = window.NOVA_LINUX === 'wayland';
   const bounds = () => { const S = R.safe ?? { top: 0, right: 0, bottom: 0, left: 0 }; return { l: S.left + 8, t: S.top + 8, r: innerWidth - S.right - 8, b: innerHeight - S.bottom - 8 }; };
   const put = (p) => { at = p; el.style.transform = `translate(${p[0]}px, ${p[1]}px)`; };
-  const over = (x, y) => x >= at[0] && x <= at[0] + size[0] && y >= at[1] && y <= at[1] + size[1];
-  // It holds still while the cursor is on it (so it can be clicked); else it's beside the cursor.
-  const held = () => !cursor || over(cursor[0], cursor[1]);
+  // Pad hit check by 12px so entering Linux's 8px grown hit-rect border holds the bar steady instead of jumping away.
+  const over = (x, y, pad = 12) => x >= at[0] - pad && x <= at[0] + size[0] + pad && y >= at[1] - pad && y <= at[1] + size[1] + pad;
+  // On Wayland the global cursor isn't visible across other apps, so keep the bar anchored where it opened.
+  const held = () => WAYLAND || !cursor || over(cursor[0], cursor[1]);
   const follow = () => { if (!held()) put(R.askBarPlace(cursor, size, bounds())); };
   // One line, growing to five as you type (then it scrolls).
   const fit = () => {
@@ -69,8 +71,8 @@
     size = [el.offsetWidth, el.offsetHeight];
     // Taller now: beside the cursor still, or (held still) kept on screen where it is.
     const B = bounds();
-    if (held()) put([Math.max(B.l, Math.min(at[0], B.r - size[0])), Math.max(B.t, Math.min(at[1], B.b - size[1]))]);
-    else follow();
+    if (at[0] > -1e4 && held()) put([Math.max(B.l, Math.min(at[0], B.r - size[0])), Math.max(B.t, Math.min(at[1], B.b - size[1]))]);
+    else put(R.askBarPlace(cursor, size, bounds()));
   };
   const build = () => {
     el = document.createElement('div'); el.className = 'ab';
@@ -78,18 +80,21 @@
     const mark = document.createElement('span'); mark.className = 'ab-mark'; mark.setAttribute('aria-hidden', 'true');
     ta = document.createElement('textarea'); ta.className = 'ab-text'; ta.rows = 1; ta.dir = 'auto'; // typing Arabic or Hebrew runs right to left
     ta.autocomplete = 'off'; ta.spellcheck = false; ta.setAttribute('autocapitalize', 'off'); ta.setAttribute('enterkeyhint', 'send');
-    ta.addEventListener('input', fit);
-    ta.addEventListener('keydown', (e) => { if (on) cb.onKey?.(e); });
+    ta.addEventListener('input', () => { hadInput = true; fit(); });
+    ta.addEventListener('keydown', (e) => { hadInput = true; if (on) cb.onKey?.(e); });
     ta.addEventListener('blur', () => {
       if (!on) return;
-      // A stray blur while it opens (the window is still becoming the one that takes keys): ask for them again.
-      if (performance.now() - openedAt < 300) { cb.onPress?.(); return; }
+      // Give XWayland/Mutter time to hand keyboard focus to the overlay without snapping the bar shut.
+      const age = performance.now() - openedAt;
+      if (age < (window.NOVA_LINUX ? 900 : 300)) { cb.onPress?.(); return; }
+      // On Wayland, if the compositor withheld initial focus before the user clicked the bar, keep it open to click.
+      if (WAYLAND && !hadInput && age < 4000) return;
       const kept = ta.value;
       cb.onLeft?.();
       draft = kept.trim() ? kept : '';
     });
     // A click anywhere on it takes the keys back (the overlay has to be made the key window first: the host does it).
-    el.addEventListener('pointerdown', (e) => { if (e.target !== ta) e.preventDefault(); cb.onPress?.(); });
+    el.addEventListener('pointerdown', (e) => { hadInput = true; if (e.target !== ta) e.preventDefault(); cb.onPress?.(); });
     inner.append(mark, ta);
     el.append(inner);
     document.body.append(el);
@@ -107,9 +112,9 @@
       if (label) ta.setAttribute('aria-label', label);
       // No cursor seen yet (Wayland, until it crosses the overlay): the upper middle of the screen.
       const B = bounds();
-      cursor = c ?? cursor ?? [(B.l + B.r) / 2 - 160 - AHEAD, B.t + (B.b - B.t) / 3];
-      at = [-1e5, -1e5]; // nowhere yet, so the first placement is never "held still under the cursor"
-      on = true; openedAt = performance.now();
+      cursor = (!WAYLAND && (c ?? cursor)) || [(B.l + B.r) / 2 - 160 - AHEAD, B.t + (B.b - B.t) / 3];
+      at = [-1e5, -1e5]; // nowhere yet, so the first placement places at cursor/center
+      on = true; openedAt = performance.now(); hadInput = false;
       // Measured (which settles its starting, see-through style) and then shown at once, so it fades in and can
       // take the keys straight away: a hidden field can't be focused.
       fit();

@@ -36,6 +36,7 @@ import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
 import { ASSISTANT_NAME } from './brand.mjs';
 import { createHermesAgent, hermesInfo, hermesRunnable, hermesOneShot, brainModel, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
+import { createHermesBridge } from './hermes-bridge.mjs';
 import { CUSTOM_PROVIDERS, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, getModelsForProviderCustom, getModelsForProviderCustomAsync, getAuthStorageKeysCustom, normalizeCustomBaseUrl, registerCustomProviders } from './custom-providers.mjs';
 import { clearLocalCache, isLocalBundleCached, pocketStatus, prefetchLocal, POCKET_LANGUAGES, CLOUD_LANGUAGES, CLOUD_VOICES } from './pocketvoice.mjs';
 import { storeVoiceSample, removeVoiceSample } from './voicesample.mjs';
@@ -79,7 +80,14 @@ import { getJob, jobBrief, jobsText, listJobs, markRun, nextJobDue, removeJob, t
 import { z } from 'zod';
 
 console.log = console.info = (...a) => console.error(...a);
-const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+process.stdout.on('error', (e) => { if (e?.code !== 'EPIPE') console.error('stdout error:', e); });
+const send = (o) => {
+  try {
+    if (!process.stdout.writableEnded) process.stdout.write(JSON.stringify(o) + '\n');
+  } catch (e) {
+    if (e?.code !== 'EPIPE') console.error('send error:', e);
+  }
+};
 // While the setup guide is open, Sidekick talks through it instead of the desktop overlay.
 let onboarding = false;
 let focusBlock = null, focusTimer = null; // focus mode (below)
@@ -312,9 +320,9 @@ function aimSpeaker(id) {
   speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
   if (id === 'pocket') {
     const sample = config.pocketVoice?.file ? path.join(DATA_DIR, config.pocketVoice.file) : null;
+    speech.setLocalVoice(config.pocketMode === 'local' ? sample : null);
     speech.setPocketOptions({ mode: config.pocketMode || 'cloud', language: config.pocketLanguage || 'english',
       voice: config.pocketVoiceId || 'jane', dataDir: DATA_DIR });
-    speech.setLocalVoice(sample);
     // The cloning model downloads once (~200 MB) and encodes the sample (~8 s cold): warm it up in the background.
     if (config.pocketMode === 'local' && sample && !pocketPrefetch.has(`${config.pocketLanguage}|${sample}`)) {
       const lang = config.pocketLanguage;
@@ -771,6 +779,17 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn 
   ui: (m) => { if (!liveCall.holdDraw(m)) ui(m); },
   speak: (line) => { if (liveCall.open) return liveCall.say(); if (!turnVoice) return false; turnVoice.say(line); return true; },
   onHandoff: (task) => { activity.handoff(task); panel(); },
+  onControl: ({ look, size, summon }) => {
+    if (look && LOOKS.some(([id]) => id === look)) {
+      config.look = look; saveConfig(); ui({ kind: 'look', look });
+      if (tts().id === 'fish' || tts().id === 'gemini' || tts().id === 'voicestudio') aimSpeaker(tts().id);
+      menu(); panel();
+    }
+    if (size && SIZES.some(([id]) => id === size)) {
+      config.size = size; saveConfig(); ui({ kind: 'size', size: sizeNow() }); menu(); panel();
+    }
+    if (typeof summon === 'boolean') ui({ kind: 'summon', show: summon });
+  },
   commitmentsText: () => [commitmentsText(), doneTodayText() && `Done today:\n${doneTodayText()}`].filter(Boolean).join('\n'),
   onCommitments: (c) => { menu(); scheduleReminders(); showList({ flash: c?.id, seconds: 6 }); syncSoon(); },
   showList: () => showList({ seconds: 20 }),
@@ -824,6 +843,7 @@ let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
 holdAfterLaunch(tools, () => requestNo);
 // Every call's outcome in the log and a stop for loops (loopguard.mjs), for Classic and Live alike.
 guardTools(tools, { log: (kind, data) => logLine(kind, data), request: () => requestNo, goals: true });
+const hermesBridge = createHermesBridge({ getTools: () => (config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : tools) });
 // A new request: Classic starts one per message, a Live call one per turn of theirs. Per-turn Allows, screenshot and
 // window freshness, the ink and the hold after send_agent all go by it.
 const startRequest = () => (requestNo = nextTurn());
@@ -895,12 +915,28 @@ function anim(name, args = {}) {
     case 'use_connection': return { tool: 'web', variant: 'fetch', label: 'using', detail: String(args.server ?? '').slice(0, 24) };
     case 'schedule_job': return { tool: 'write', variant: 'create', label: 'scheduling', detail: String(args.title ?? 'a job').slice(0, 24) };
     case 'update_job': return { tool: 'write', variant: 'edit', label: args.action === 'run_now' ? 'starting' : 'updating', detail: 'a job' };
+    case 'animate_nova': return null;
+    case 'show_list':
+    case 'list_commitments':
+    case 'list_jobs':
+    case 'about_nova': return null;
+    case 'use_skill':
+    case 'skill_view': return { tool: 'read', variant: 'file', label: 'loading skill', detail: String(args.name ?? '').slice(0, 24) };
+    case 'skills_list': return { tool: 'read', variant: 'many', label: 'checking', detail: 'skills' };
+    case 'terminal': return { tool: 'run', variant: 'progress', label: 'running', detail: String(args.command ?? args.cmd ?? 'command').slice(0, 40) };
+    case 'execute_code': return { tool: 'run', variant: 'progress', label: 'running', detail: 'code' };
+    case 'patch':
+    case 'edit_file': return { tool: 'write', variant: 'edit', label: 'editing', detail: base(args.path ?? args.file_path ?? 'file') };
+    case 'web_extract': return { tool: 'web', variant: 'fetch', label: 'reading', detail: host(args.url) };
+    case 'todo': return { tool: 'write', variant: 'create', label: 'planning', detail: 'steps' };
+    case 'delegate_task': return { tool: 'run', variant: 'progress', label: 'delegating', detail: String(args.title ?? 'sub-task').slice(0, 24) };
     case 'open': {
       const t = String(args.target ?? '');
       if (/^https?:\/\//i.test(t)) return { tool: 'web', variant: 'fetch', label: 'opening', detail: host(t) };
       return { tool: 'run', variant: 'ok', label: 'opening', detail: base(t).slice(0, 32) };
     }
-    default: return null;
+    default:
+      return name ? { tool: 'run', variant: 'progress', label: 'using', detail: String(name).replace(/_/g, ' ').slice(0, 28) } : null;
   }
 }
 
@@ -920,7 +956,7 @@ const VOICE_STYLE = `You talk out loud: what you write is spoken in your voice a
 Your voice carries feeling: start a sentence with a voice cue in square brackets when the moment calls for it, and it's performed, never shown or read out. Moods: ${VOICE_CUES.emotions.filter((e) => !EMOTES.includes(e)).join(', ')}; soften or strengthen one with slightly, very or extremely ("[slightly sad]"), or pair two ("[warm and curious]"). How it's said, placed right before the words: ${VOICE_CUES.tones.join(', ')} ("It's [emphasis] today."). Sounds, followed by the sound in words: ${VOICE_CUES.sounds.join(', ')} ("[chuckling] Heh, fair enough.", "[sighing] Long day."). Pauses and background: ${VOICE_CUES.effects.join(', ')}. You can also describe the delivery in a few plain words when no single cue fits ("[quietly, a little embarrassed]", "[bright and bouncy]"). Act it: your voice really performs these, so let the feeling show. Match what's really happening: laugh at something funny, go gentle with bad news, whisper a secret, hurry when they're in a rush, light up at good news. Most replies want a voice cue somewhere, often on the first sentence, but at most one mood and one sound per sentence, never stack three, never use one just to fill, and keep shouting, screaming, sobbing and the background effects for when they truly fit.
 Before anything slow (searching the web, fetching or reading a page or file, looking at the screen, acting in an app, running a command), first say one short beat of 2 to 6 words that shows you heard them ("On it, checking Paris."), then call the tool in the same reply, so they're never left in silence. No beat when you answer straight away, and never describe your steps. In longer work, one short line before each new stage, not before every call.
 `;
-const stablePrompt = () => `You are ${lookName()}, ${LOOK_BODY[config.look] ?? LOOK_BODY.nova} who lives on ${userName}'s screen as a desktop companion. You live in Nova, a desktop app based on Roamies by Ken Kai (Mac, Windows and Linux) that puts little companions on your screen; this is Nova ${VERSION}. Your name is ${ASSISTANT_NAME}, fixed at setup and never changed. The look on the Appearance page only changes how you appear, not who you are; never call yourself Sidekick or by another name.
+const stablePrompt = () => `You are ${lookName()}, ${LOOK_BODY[config.look] ?? LOOK_BODY.nova} who lives on ${userName}'s screen as a desktop companion. You live in Nova, a desktop app based on Roamies by Ken Kai (Mac, Windows and Linux) that puts little companions on your screen; this is Nova ${VERSION}. Your name is ${ASSISTANT_NAME}, fixed at setup and never changed. The look on the Appearance page only changes how you appear, not who you are; never call yourself Sidekick or by another name, and NEVER call yourself a text-based AI or say you lack a voice, body, or reminders — you have a living animated body on screen, real voice speech, built-in reminders (remember_commitment), screen vision, drawing, and app control.
 Questions about Nova itself (where to find it, its menus, panel pages and settings, updates, something not working, who made it): call about_nova and answer from what it says. Don't invent features or settings it doesn't list.
 ${replyStyle()}Your body does the acting: to act out a feeling, start your reply with one body tag, which is never shown: ${EMOTES.map((e) => `[${e}]`).join(' ')} (only these five). hype for a win, upset when they're dodging work, remind for something they said they'd do, motivate to get them started, wave for hello or goodbye. Most replies need no body tag.
 Lead with the answer: the fact, number, pick or result they asked for, then only the context that makes it useful, then stop. A count or total gathered over several pages, files or results: note each one's count in a few words as you go ("Page 1: two."), add those up, and check the total you lead with against the items you then name. No opener about checking, looking or searching ("Let me see…", "I found…")${VOICE_ON() ? ', apart from the one short beat before something slow' : ''}.
@@ -1107,8 +1143,24 @@ function makeAgent(cc) {
   if (config.provider === HERMES_PROVIDER) {
     controller = new AbortController();
     agentRoute = 'hermes';
-    agent = createHermesAgent({ cwd: WORKDIR, allowActions: !!config.allowActions, signal: controller.signal,
-      log: (k, d) => logLine(k, d) });
+    agent = createHermesAgent({
+      cwd: fileDir() || WORKDIR,
+      allowActions: !!config.allowActions,
+      signal: controller.signal,
+      bridge: hermesBridge,
+      persona: () => ({
+        name: lookName(),
+        body: LOOK_BODY[config.look] ?? LOOK_BODY.nova,
+        style: LOOK_STYLE[config.look] ?? LOOK_STYLE.nova,
+        voice: VOICE_ON(),
+      }),
+      liveContext: (cleanText) => {
+        const live = livePrompt(cleanText);
+        touchFacts(lastFactIds);
+        return `${LIVE_OPEN}\n${live.turn}\nMemory:\n${live.memory}\n${LIVE_CLOSE}\n\n`;
+      },
+      log: (k, d) => logLine(k, d),
+    });
     return;
   }
   const m = getModel(config.model);
@@ -1311,8 +1363,8 @@ function applyPendingFold() {
 
 // ---------- the memory pass ----------
 // Facts come only from here: what the fold call returns, and a pass over a conversation as it ends.
-const askOnce = (o) => o?.provider === HERMES_PROVIDER
-  ? hermesOneShot({ system: o.system, text: o.text, signal: o.signal })
+const askOnce = async (o) => o?.provider === HERMES_PROVIDER
+  ? { text: await hermesOneShot({ system: o.system, text: o.text, signal: o.signal }), model: HERMES_MODEL }
   : oneShot(o);
 async function sideRoute() {
   return { provider: config.provider, model: config.model, cc: await claudeCodeRoute(), credsFor: (m) => credsFor(config.provider, m), cwd: WORKDIR, chatThinking: CHAT_THINKING };
@@ -1533,7 +1585,7 @@ const liveCall = createLiveCall({
     const [key] = await voiceKey('gemini').catch(() => [null]);
     return createLiveBrain({ emit, key, model: liveModelOf(config), voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
   },
-  ui, send, ask, anim: (name) => anim(name),
+  ui, send, ask, anim: (name, args) => anim(name, args),
   halfDuplex: !MAC, // only the macOS helper cancels echo
   toClassic: () => switchVoiceMode('classic'),
   hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
@@ -1672,7 +1724,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         use.calls++; use.in += u.inputTokens ?? 0; use.cacheRead += u.cacheRead ?? 0; use.cacheWrite += u.cacheWrite ?? 0; use.out += u.outputTokens ?? 0;
         if (process.env.NOVA_USAGE) console.error(`[usage] in=${u.inputTokens ?? '?'} cacheRead=${u.cacheRead ?? 0} cacheWrite=${u.cacheWrite ?? 0} out=${u.outputTokens ?? '?'}`);
       }
-      else if (e.type === 'thinking_delta') ui({ kind: 'agent', e: { type: 'thinking', text: e.text } });
+      else if (e.type === 'thinking_delta') { if (e.text) ui({ kind: 'agent', e: { type: 'thinking', text: e.text } }); }
       // The opening line's last sentence waits for more text before it's spoken; a tool call starting means none is
       // coming, so say it now rather than once the call has fully streamed (a drawing can take 15 s on some models).
       else if (e.type === 'toolcall_delta') {
@@ -1768,8 +1820,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     enqueue(r.text, { image: r.image, note: r.note, byVoice: r.byVoice, listenAfter: r.listenAfter, news: r.news });
   }
 }
-const STALL_MS = 120_000;
-const stallMessage = () => `${PROVIDER_LABELS[config.provider] ?? 'The AI'} stopped answering for two minutes, so I gave up on that one. Ask me again?`;
+const STALL_MS = 300_000;
+const stallMessage = () => `${PROVIDER_LABELS[config.provider] ?? 'The AI'} stopped answering for five minutes, so I gave up on that one. Ask me again?`;
 
 // ---------- asking the user (input bubble in the overlay) ----------
 let askSeq = 0;
@@ -3230,6 +3282,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     ui({ kind: 'size', size: sizeNow() });
     ui({ kind: 'look', look: config.look ?? DEFAULT_LOOK });
     if (config.onboarded) ui({ kind: 'greet' });
+    else send({ type: 'onboarding' });
     agents.sync();
   } else if (m.type?.startsWith('ob_') || m.type?.startsWith('chat_') || m.type === 'set_keys' || m.type === 'set_actions' || m.type === 'set_login' || m.type === 'keybind_error') onGuide(m).catch((e) => console.error('guide', e));
   else if (m.type?.startsWith('voice')) onVoice(m);

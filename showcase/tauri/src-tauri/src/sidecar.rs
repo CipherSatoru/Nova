@@ -50,11 +50,26 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
     };
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let stderr = log_stdio("sidekick.log");
+    let hands_path = helper_binary("nova-hands")
+        .or_else(|| {
+            #[cfg(target_os = "linux")]
+            {
+                let js = script.parent().map(|d| d.join("hands-linux.mjs")).filter(|p| p.is_file());
+                if js.is_some() {
+                    return js;
+                }
+            }
+            None
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut cmd = Command::new(node);
     hide_console(&mut cmd);
     cmd.arg(&script)
         .env("NOVA_VERSION", app.package_info().version.to_string())
-        .env("NOVA_HANDS", helper_binary("nova-hands").map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
+        .env("NOVA_HANDS", hands_path)
+        .env("ACCESSIBILITY_ENABLED", "1")
+        .env("QT_ACCESSIBILITY", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(stderr);

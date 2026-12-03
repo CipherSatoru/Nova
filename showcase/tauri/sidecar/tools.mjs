@@ -145,9 +145,13 @@ const STALE_ID = 'The page changed since read_window, so that id is out of date.
 // up to 6 s for its window. True when it's there. Only plain app names, never paths or links.
 async function launchApp(name, hands) {
   const n = String(name).trim();
-  if (!['darwin', 'win32'].includes(process.platform) || !n || /[/\\:]/.test(n) || checkOpen(n, HOME).level === BLOCK) return false;
+  if (!['darwin', 'win32', 'linux'].includes(process.platform) || !n || /[/\\:]/.test(n) || checkOpen(n, HOME).level === BLOCK) return false;
   // Opened only to act in it: in background mode (the default) it opens behind the user's app, not in front (macOS).
-  const r = process.platform === 'win32' ? await winOpen(n) : await run('open', [...(process.env.NOVA_BG !== '0' ? ['-g'] : []), '-a', n]);
+  const r = process.platform === 'win32'
+    ? await winOpen(n)
+    : process.platform === 'linux'
+      ? await openLinuxApp(n)
+      : await run('open', [...(process.env.NOVA_BG !== '0' ? ['-g'] : []), '-a', n]);
   if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${n}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; say so and carry on with the rest.`);
   if (r.err) return false;
   for (let i = 0; i < 30; i++) {
@@ -255,7 +259,7 @@ export function oneYesNoAtATime(ask) {
   };
 }
 
-export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Nova isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null }) {
+export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, onControl = null, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Nova isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null }) {
   // Relative paths (and run_command) start in workdir: ~/Nova for the chat, its own folder for an agent.
   // fileDir: where the file tools' relative paths and run_command start instead, when set (the chat's second brain,
   // secondbrain.mjs), so `grep x _context/…` finds the same notes read_file does. Its read-only folders still hold.
@@ -373,9 +377,10 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   async function screenshot({ target = 'screen' } = {}, ctx) {
     const file = path.join(os.tmpdir(), `sidekick-${Date.now()}.jpg`);
     // Windows without the helper (or when it fails on the whole screen): PowerShell's screenshot below.
-    const viaHands = process.platform === 'darwin' || (process.platform === 'win32' && HANDS);
+    // Linux with the helper: captures/crops a target window when possible, falling back to the desktop shell capture.
     const t = String(target || 'screen').trim();
-    const shot = viaHands ? await handsShot(file, t).catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; }) : null;
+    const viaHands = process.platform === 'darwin' || (process.platform === 'win32' && HANDS) || (LINUX && HANDS && t !== 'screen');
+    const shot = viaHands ? await handsShot(file, t).catch((e) => { if ((process.platform === 'win32' && t === 'screen') || LINUX) return null; throw e; }) : null;
     if (shot) return shot;
     if (process.platform === 'win32') {
       // DPI-aware (or scaled displays capture only the top-left part), shrunk to Claude's 1568 px cap, and the
@@ -1114,6 +1119,43 @@ A drawing stays until the user clears it or the window changes; your next drawin
       name: 'show_list', description: "Show the user their list on screen (reminders and commitments, Today and Later). Use when they ask to see their list, to-dos or reminders; then answer in a few words, don't read it all out.",
       parameters: z.object({}),
       execute: async () => { showList(); return 'The list is on screen.'; },
+    },
+    {
+      name: 'animate_nova',
+      description: 'Control your animated body on screen: perform an animation or expression (wave, hype, celebrate, remind, upset, motivate), come to the cursor (summon), hide yourself (hide), or switch your visual look or size when the user asks.',
+      parameters: z.object({
+        action: z.enum(['wave', 'hype', 'celebrate', 'remind', 'upset', 'motivate', 'summon', 'hide']).optional(),
+        look: z.enum(['nova', 'glayos', 'ultren', 'sarah', 'adrian', 'rita']).optional(),
+        size: z.enum(['default', 'medium', 'small', 'cursor']).optional(),
+      }),
+      execute: async ({ action, look, size }) => {
+        const did = [];
+        if (look) {
+          if (onControl) onControl({ look });
+          else ui({ kind: 'look', look });
+          did.push(`switched look to ${look}`);
+        }
+        if (size) {
+          if (onControl) onControl({ size });
+          else ui({ kind: 'size', size });
+          did.push(`resized to ${size}`);
+        }
+        if (action === 'summon') {
+          if (onControl) onControl({ summon: true });
+          else ui({ kind: 'summon', show: true });
+          did.push('came to the cursor');
+        } else if (action === 'hide') {
+          if (onControl) onControl({ summon: false });
+          else ui({ kind: 'summon', show: false });
+          did.push('hid from screen');
+        } else if (action) {
+          const emote = action === 'celebrate' ? 'hype' : action;
+          ui({ kind: 'summon', show: true });
+          ui({ kind: 'agent', e: { type: 'emote', action: emote } });
+          did.push(`played ${emote} animation`);
+        }
+        return did.length ? `Done (${did.join(', ')}).` : 'Nothing changed.';
+      },
     },
     {
       name: 'snooze_reminder',

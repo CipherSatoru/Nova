@@ -1,7 +1,7 @@
 // Lite mode (#73): a lighter agent for small and local models (a ~4B model can't drive the full Nova). A short
 // prompt, a few flat tools, a short history and few steps; asked for what only the full Nova does, it says so
 // instead of trying. Cards stay: a reply with "- " points already shows on one, with no tool.
-export const LITE_TOOLS = new Set(['remember_commitment', 'update_commitment', 'snooze_reminder', 'list_commitments', 'show_list', 'forget_fact', 'open', 'web_search', 'about_nova']);
+export const LITE_TOOLS = new Set(['remember_commitment', 'update_commitment', 'snooze_reminder', 'list_commitments', 'show_list', 'forget_fact', 'open', 'web_search', 'animate_nova', 'about_nova']);
 export const LITE_BUDGET = 12_000; // tokens of history sent each request (the full agent: up to 120k)
 export const LITE_TURNS = 6; // model calls a request may take (the full agent: 24)
 

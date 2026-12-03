@@ -14,6 +14,15 @@ export const CLOUD_VOICES = ['jane', 'alba', 'bill_boerst', 'caro_davy', 'peter_
   'daan', 'estelle', 'giovanni', 'juergen', 'lola', 'rafael'];
 
 const MAX_IN_FLIGHT = 3;
+export const DEFAULT_LOCAL_THREADS = Math.max(2, Math.min((os.cpus?.() || []).length || 4, 6));
+// Cloud streams >5x real-time: cushion the opening 280 ms against network jitter, then 160 ms slices.
+const CLOUD_FIRST_BYTES = Math.round(POCKET_RATE * 0.28) * 2;
+const CLOUD_NEXT_BYTES = Math.round(POCKET_RATE * 0.16) * 2;
+// Local CPU ONNX: stream mid-sentence only when measured synthesis exceeds 1.25x real-time with >=1.1 s buffered;
+// slower CPUs emit each sentence as a single contiguous buffer so speech never breaks mid-sentence.
+const LOCAL_STREAM_RTF = 1.25;
+const LOCAL_FIRST_BYTES = Math.round(POCKET_RATE * 1.1) * 2;
+const LOCAL_NEXT_BYTES = Math.round(POCKET_RATE * 0.55) * 2;
 const BUNDLE_FILES = [
   'bundle.json',
   'tokenizer.model',
@@ -29,6 +38,19 @@ function defaultCacheRoot() {
   if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', 'pocket-tts');
   if (process.platform === 'win32') return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'pocket-tts');
   return path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'pocket-tts');
+}
+
+// pocket-tts writes sentencepiece.js as ESM into its cache dir without a package.json, causing Node to emit
+// MODULE_TYPELESS_PACKAGE_JSON and reparse it on every load. Marking the cache dir as ESM avoids both.
+function ensureCacheModuleJson(cacheDir) {
+  const root = cacheDir || defaultCacheRoot();
+  const pkg = path.join(root, 'package.json');
+  try {
+    if (!fs.existsSync(pkg)) {
+      fs.mkdirSync(root, { recursive: true });
+      fs.writeFileSync(pkg, '{"type":"module"}\n');
+    }
+  } catch {}
 }
 
 /** True when all local ONNX bundle files and sentencepiece.js are already on disk (no network needed). */
@@ -64,18 +86,23 @@ export function clearLocalCache() {
 }
 
 function sessionKey(options) {
-  return [options.language, options.voice, options.cacheDir || '', !!options.lowMemory, options.temperature ?? 0.7, options.lsdSteps ?? 1].join('|');
+  return [options.language, options.voice, options.cacheDir || '', !!options.lowMemory, options.numThreads || DEFAULT_LOCAL_THREADS, options.temperature ?? 0.7, options.lsdSteps ?? 1].join('|');
 }
 
 export function loadWithRetry(PocketTTS, options, { tries = 8, wait = 1500, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   if (options.mode !== 'local') return PocketTTS.load(options);
+  ensureCacheModuleJson(options.cacheDir);
   const key = `${options.language}|${options.cacheDir || ''}`;
   if (loading.has(key)) return loading.get(key);
   const p = (async () => {
     cleanStaleBundleTemps(options.language, options.cacheDir);
     let last;
     for (let i = 0; i < tries; i++) {
-      try { return await PocketTTS.load(options); } catch (e) {
+      try {
+        const res = await PocketTTS.load(options);
+        ensureCacheModuleJson(options.cacheDir);
+        return res;
+      } catch (e) {
         last = e;
         if (e?.code !== 'BUNDLE_DOWNLOAD_FAILED') throw e;
         cleanStaleBundleTemps(options.language, options.cacheDir);
@@ -89,15 +116,15 @@ export function loadWithRetry(PocketTTS, options, { tries = 8, wait = 1500, slee
 }
 
 /** Starts the one-time local model download in the background, so the first reply doesn't wait for it. */
-export async function prefetchLocal({ language = POCKET_LANGUAGES[0], voicePath = null, cacheDir, importImpl = (s) => import(s), onDone = () => {}, onError = () => {} } = {}) {
+export async function prefetchLocal({ language = POCKET_LANGUAGES[0], voicePath = null, cacheDir, numThreads = DEFAULT_LOCAL_THREADS, lowMemory = false, importImpl = (s) => import(s), onDone = () => {}, onError = () => {} } = {}) {
   try {
     const mod = await importImpl('pocket-tts');
     const PocketTTS = mod.PocketTTS || mod.default?.PocketTTS;
     if (!PocketTTS) throw new Error('pocket-tts is not installed');
     if (voicePath && fs.existsSync(voicePath)) {
-      await getWarmLocal(PocketTTS, { mode: 'local', language, voice: voicePath, ...(cacheDir ? { cacheDir } : {}), lowMemory: true });
+      await getWarmLocal(PocketTTS, { mode: 'local', language, voice: voicePath, ...(cacheDir ? { cacheDir } : {}), numThreads, lowMemory, temperature: 0.7, lsdSteps: 1 });
     } else {
-      const tts = await loadWithRetry(PocketTTS, { mode: 'local', language, ...(cacheDir ? { cacheDir } : {}), lowMemory: true });
+      const tts = await loadWithRetry(PocketTTS, { mode: 'local', language, ...(cacheDir ? { cacheDir } : {}), numThreads, lowMemory });
       try { tts?.close?.(); } catch {}
     }
     onDone();
@@ -151,7 +178,7 @@ export function pcm16(float32) {
  */
 export class PocketVoice {
   constructor({ mode = 'cloud', language = 'english', voice = 'jane', cloudVoice = 'jane', voicePath = null,
-    cacheDir = null, numThreads = null, lowMemory = true, temperature = 0.7, lsdSteps = 1,
+    cacheDir = null, numThreads = null, lowMemory = false, temperature = 0.7, lsdSteps = 1,
     onAudio = () => {}, onEnd = () => {}, onError = () => {}, loadImpl = null, importImpl = null } = {}) {
     this.mode = mode === 'local' ? 'local' : 'cloud';
     this.language = language || (this.mode === 'local' ? POCKET_LANGUAGES[0] : 'english');
@@ -159,7 +186,7 @@ export class PocketVoice {
     const rawVoice = voice || cloudVoice || 'jane';
     this.voice = this.mode === 'local' ? voicePath : (CLOUD_VOICES.includes(rawVoice) ? rawVoice : 'jane');
     this.cacheDir = cacheDir;
-    this.numThreads = numThreads;
+    this.numThreads = numThreads ?? (this.mode === 'local' ? DEFAULT_LOCAL_THREADS : null);
     this.lowMemory = lowMemory;
     this.temperature = temperature;
     this.lsdSteps = lsdSteps;
@@ -175,6 +202,7 @@ export class PocketVoice {
     this.tts = null;
     this.loading = null;
     this.aborted = false;
+    this.rtf = null;
     this._doneResolve = null;
     this._done = new Promise((r) => { this._doneResolve = r; });
   }
@@ -263,15 +291,50 @@ export class PocketVoice {
 
   async runJob(j) {
     j.state = 'running';
+    const pending = [];
+    let pendingBytes = 0;
+    let pendingRate = POCKET_RATE;
+    let emitted = 0;
+    let audioSecs = 0;
+    const t0 = Date.now();
+    const flushPending = () => {
+      if (!pendingBytes) return;
+      const merged = pending.length === 1 ? pending[0] : Buffer.concat(pending, pendingBytes);
+      pending.length = 0;
+      pendingBytes = 0;
+      emitted++;
+      j.chunks.push({ pcm: merged, rate: pendingRate });
+    };
     try {
       for await (const chunk of this.tts.stream(j.text)) {
         if (this.aborted || this.state === 'done') return;
         if (chunk?.pcm?.length) {
-          j.chunks.push({ pcm: pcm16(chunk.pcm), rate: chunk.sampleRate || POCKET_RATE });
-          this.drain();
+          const rate = chunk.sampleRate || POCKET_RATE;
+          const buf = pcm16(chunk.pcm);
+          pendingRate = rate;
+          pending.push(buf);
+          pendingBytes += buf.length;
+          audioSecs += chunk.pcm.length / rate;
+          const elapsed = Math.max(0.02, (Date.now() - t0) / 1000);
+          const curRtf = audioSecs / elapsed;
+          this.rtf = this.rtf == null ? curRtf : this.rtf * 0.6 + curRtf * 0.4;
+          if (this.mode === 'cloud') {
+            const threshold = emitted === 0 ? CLOUD_FIRST_BYTES : CLOUD_NEXT_BYTES;
+            if (pendingBytes >= threshold) {
+              flushPending();
+              this.drain();
+            }
+          } else if (this.rtf >= LOCAL_STREAM_RTF) {
+            const threshold = emitted === 0 ? LOCAL_FIRST_BYTES : LOCAL_NEXT_BYTES;
+            if (pendingBytes >= threshold) {
+              flushPending();
+              this.drain();
+            }
+          }
         }
       }
       if (this.aborted || this.state === 'done') return;
+      flushPending();
       j.state = 'done';
       this.pump();
       this.drain();

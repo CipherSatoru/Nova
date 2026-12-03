@@ -92,7 +92,7 @@ fn model_present(dir: &Path) -> bool {
 
 fn load_model(dir: &Path) -> Result<ParakeetTDT, String> {
     // Half the cores: quick enough to read a minute of speech in a second or two, without starving the PC.
-    let threads = thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(2).clamp(1, 8);
+    let threads = thread::available_parallelism().map(|n| (n.get() * 3 / 4).max(2)).unwrap_or(2).clamp(1, 6);
     let t0 = Instant::now();
     let env = parakeet_rs::ort::init().with_name("nova-voice").build().map_err(|e| e.to_string())?;
     let config = ExecutionConfig::new().with_environment(env).with_intra_threads(threads);
@@ -168,7 +168,7 @@ const FINAL_TIMEOUT: f64 = 30.0;
 const READ_EVERY: f64 = 0.8;
 // Parakeet makes up words ("Thank you.") from silence, so a take is only read once the mic heard a voice:
 // about -49 dBFS, above room noise and below quiet speech.
-const SPEECH_LEVEL: f64 = 0.15;
+const SPEECH_LEVEL: f64 = 0.09;
 // Hands-free, a take also ends once this much more sound came in without new words: steady noise or a voice in the
 // background can keep the level up, but it doesn't keep adding to what was said (#64).
 const STALE_ENDS: f64 = 4.0;
@@ -197,18 +197,30 @@ impl NoiseFloor {
     // A voice is loud enough above the ambient floor without self-triggering cutoff during continuous speech.
     const ABOVE: f64 = 0.14;
     const VOICE: f64 = 0.2;
+    // Wake phrases spoken from arm's length on laptop mics often register 0.10–0.18 RMS.
+    const WAKE_ABOVE: f64 = 0.06;
+    const WAKE_VOICE: f64 = 0.09;
 
-    /// Takes the next level reading; true when it's loud enough over the room to be someone talking.
-    fn is_voice(&mut self, v: f64, now: f64) -> bool {
+    fn step(&mut self, v: f64, now: f64, min_voice: f64, above: f64) -> bool {
         let Some(at) = self.at.replace(now) else {
             self.level = v;
-            return v > Self::VOICE;
+            return v > min_voice;
         };
         let dt = (now - at).clamp(0.0, 1.0);
-        let voice = v > Self::VOICE.max(self.level + Self::ABOVE);
+        let voice = v > min_voice.max(self.level + above);
         let tau = if v < self.level { Self::FALL } else { Self::RISE };
         self.level += (v - self.level) * (dt / tau).min(1.0);
         voice
+    }
+
+    /// Takes the next level reading; true when it's loud enough over the room to be someone talking.
+    fn is_voice(&mut self, v: f64, now: f64) -> bool {
+        self.step(v, now, Self::VOICE, Self::ABOVE)
+    }
+
+    /// More sensitive voice gate for wake-word listening on unamplified laptop microphones.
+    fn is_wake_voice(&mut self, v: f64, now: f64) -> bool {
+        self.step(v, now, Self::WAKE_VOICE, Self::WAKE_ABOVE)
     }
 }
 
@@ -608,7 +620,12 @@ impl Voice {
 
     fn on_level(&mut self, v: f64) {
         let now = self.now();
-        if self.floor.is_voice(v, now) {
+        let voiced = if self.phase == Phase::Wake {
+            self.floor.is_wake_voice(v, now)
+        } else {
+            self.floor.is_voice(v, now)
+        };
+        if voiced {
             self.voice_at = now;
             if self.phase == Phase::Wake && self.utter.is_none() {
                 let len = self.buf.lock().unwrap().len();
@@ -760,6 +777,7 @@ impl Voice {
     fn start_wake(&mut self, now: f64) {
         self.wake_started_at = now;
         self.phase = Phase::Wake;
+        self.floor = NoiseFloor::default();
         self.take += 1;
         self.best.clear();
         self.woke = false;

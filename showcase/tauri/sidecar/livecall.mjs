@@ -155,7 +155,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         keepAll();
         messages.push({ role: 'assistant', content: [{ type: 'tool_call', name: e.name, args: e.args }] });
         startTurn();
-        ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim(e.name) } });
+        ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim(e.name, e.args ?? {}) } });
         return;
       case 'toolEnd':
         messages.push({ role: 'tool', content: [{ content: String(e.output ?? ''), isError: !e.ok }] });
