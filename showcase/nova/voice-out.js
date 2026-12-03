@@ -7,7 +7,7 @@
   // Linux (WebKitGTK, #80): a chunk that comes just after the audio ran out (a stream in bursts, or an audio clock
   // running ahead over Bluetooth) restarts it behind a cushion that doubles each time, so the rest join up. Longer
   // pauses (a tool running) don't count; it eases back after a reply with none late. Elsewhere it stays LEAD.
-  const ADAPT = !!window.NOVA_LINUX, MAX_LEAD = 1, JITTER = 0.5;
+  const ADAPT = !!window.NOVA_LINUX, MAX_LEAD = 0.28, JITTER = 0.5;
   let lead = LEAD, late = false;
   let ac = null, out = null, meter = null, buf = null, id = null, endAt = 0, live = [], lv = 0;
   // How fast the voice talks (characters a second), learned from each whole reply: its audio length against how much
@@ -60,14 +60,14 @@
     const now = a.currentTime;
     // A new reply fades in over 30 ms (a replaced reply's tail never plays at full level). Don't duck mid-reply if
     // live briefly emptied between chunks, which causes audible clicks on streamed audio.
-    if (fresh || !live.length && (!endAt || now > endAt + 0.08)) {
+    if (fresh) {
       out.gain.cancelScheduledValues(now);
-      out.gain.setValueAtTime(fresh ? 0 : out.gain.value, now);
+      out.gain.setValueAtTime(0, now);
       out.gain.linearRampToValueAtTime(1, now + 0.03);
     }
     const gap = endAt ? now - endAt : 0; // > 0: what was queued has already played out
     let cushion = LEAD;
-    if (ADAPT && gap > 0 && gap < JITTER) { late = true; lead = Math.min(MAX_LEAD, lead * 2); cushion = lead; }
+    if (ADAPT && gap > 0 && gap < JITTER) { late = true; lead = Math.min(MAX_LEAD, lead + 0.04); cushion = lead; }
     const at = Math.max(endAt, now + cushion);
     s.start(at); endAt = at + b.duration; secs += b.duration; sched.push([at, b.duration]);
     live.push(s);

@@ -11,6 +11,7 @@
 # Options:
 #   --version <tag>   install that release (for example v0.2.0) instead of the latest
 #   --no-open         install only, don't start Nova
+#   --uninstall       remove Nova, autostart entry, caches, and Nova Data cleanly
 #   -h, --help        show this help
 #
 # Environment:
@@ -171,8 +172,33 @@ EOF
   say "Nova is installed in $bin"
 }
 
+uninstall_nova() {
+  local os
+  os="$(uname -s)"
+  pkill -x nova >/dev/null 2>&1 || true
+  pkill -f 'Nova\.AppImage' >/dev/null 2>&1 || true
+  if [ "$os" = Darwin ]; then
+    osascript -e 'tell application id "com.ciphersatoru.nova" to quit' >/dev/null 2>&1 || true
+    rm -rf "/Applications/Nova.app" "$HOME/Applications/Nova.app" "$HOME/Library/Application Support/com.ciphersatoru.nova" "$HOME/Library/Caches/pocket-tts"
+  else
+    if have dpkg && dpkg -s nova >/dev/null 2>&1; then
+      run_priv apt-get purge -y nova 2>/dev/null || run_priv dpkg --purge nova || true
+    elif have rpm && rpm -q nova >/dev/null 2>&1; then
+      run_priv rpm -e nova || true
+    fi
+    rm -f "${NOVA_APP_DIR:-$HOME/Applications}/Nova.AppImage" \
+      "${XDG_DATA_HOME:-$HOME/.local/share}/applications/nova.desktop" \
+      "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/nova.desktop" \
+      "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/roamies.desktop"
+    rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/pocket-tts" "${XDG_CACHE_HOME:-$HOME/.cache}/nova"
+  fi
+  rm -rf "$HOME/Nova/Data" "$HOME/.gg/sidekick" "$HOME/.gg/sidekick.json" "$HOME/.gg/sidekick.json.bak"
+  rmdir "$HOME/Nova" 2>/dev/null || true
+  say "Nova and its local data have been removed."
+}
+
 main() {
-  local version="${NOVA_VERSION:-}" open=1
+  local version="${NOVA_VERSION:-}" open=1 uninstall=0
   local repo="${NOVA_REPO:-CipherSatoru/Nova}"
 
   while [ $# -gt 0 ]; do
@@ -180,6 +206,7 @@ main() {
       --version) [ $# -ge 2 ] || die "--version needs a release tag, for example v0.2.0" 64; version="$2"; shift 2 ;;
       --version=*) version="${1#--version=}"; shift ;;
       --no-open) open=0; shift ;;
+      --uninstall) uninstall=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) die "unknown option: $1 (try --help)" 64 ;;
     esac
@@ -188,6 +215,7 @@ main() {
   if [ "$(id -u)" -eq 0 ]; then
     die "please don't run this as root (or with sudo). Run it as your normal user."
   fi
+  if [ "$uninstall" -eq 1 ]; then uninstall_nova; exit 0; fi
   have curl || die "curl is missing. Install it and run this again." 69
 
   local os arch

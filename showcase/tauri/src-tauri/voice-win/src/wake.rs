@@ -3,8 +3,8 @@
 // count too ("Jervis", "Nova's", "Jar vis"). The name can be the user's own ("Hey Friday"); the greeting stays, so
 // the name alone in a sentence never wakes it.
 
-const GREETINGS: [&str; 5] = ["hey", "hi", "hay", "heya", "hiya"];
-const DEFAULT_NAMES: [&str; 1] = ["nova"];
+const GREETINGS: [&str; 7] = ["hey", "hi", "hay", "heya", "hiya", "okay", "ok"];
+const DEFAULT_NAMES: [&str; 6] = ["nova", "novah", "novo", "noah", "nover", "noa"];
 
 pub struct WakeWord {
     names: Vec<String>,
@@ -56,7 +56,7 @@ impl WakeWord {
     /// Whether a heard word (within the allowed edits) is shaped like the name: the same first letter, and at most
     /// one letter short. The default, Nova, follows the same rule as a name of the user's own.
     fn plausible(&self, heard: &str) -> bool {
-        self.names.first().is_some_and(|n| heard.chars().next() == n.chars().next() && heard.chars().count() + 1 >= n.chars().count())
+        self.names.iter().any(|n| heard.chars().next() == n.chars().next() && heard.chars().count() + 1 >= n.chars().count())
     }
 
     /// Edits allowed for the next word (one fewer for two words joined). A short name must be heard exactly ("Nova"
@@ -184,6 +184,8 @@ mod tests {
         for (text, want) in [
             ("Hey Nova", Some("")),
             ("Hey Nova, open Safari.", Some("open Safari.")),
+            ("Okay Nova, check my calendar", Some("check my calendar")),
+            ("Hey Noah, check my calendar", Some("check my calendar")),
             ("hey nova open safari", Some("open safari")),
             ("Hey, Nova.", Some("")),
             ("Hi Nova what time is it?", Some("what time is it?")),

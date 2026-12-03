@@ -645,6 +645,8 @@
       effortRow('default', model, true),
       String(model?.id || state.model?.id || '').includes('gemini')
         ? el('p', { className: 'note', textContent: 'Tip: Set Effort to Off for faster replies here, or switch Speaking → Voice mode → Live for real-time Gemini Live voice.' }) : null,
+      state.model?.provider === 'hermes' && state.hermes
+        ? el('p', { className: 'note', textContent: `Hermes (${state.hermes.source === 'installed' ? 'system CLI' : state.hermes.source}): ${state.hermes.model || 'configure via hermes model'} · ${state.hermes.home}` }) : null,
       toggle('Lite mode', 'For small or local models. Fewer features.', state.lite, () => act('lite'), 'lite'))]))];
   }
   // Hybrid models: a fast default for chatting, and the jobs that switch to a model picked here, then back. Shown once
@@ -844,7 +846,9 @@
         'pocketmode', { cloud: 'Built-in voices, streamed as I speak.', local: 'Clone a voice from a sample you add. Runs on this computer.' }),
       mode === 'local' ? el('div', { className: 'setting' },
         el('span', {}, 'Voice sample', el('small', { className: p.ok === false ? 'bad' : '',
-          textContent: sample ? `${sample.name || 'sample'} · ${sample.durationSec || '?'} s` : (p.message || 'No sample yet (1–30 s clean 16-bit WAV)') })),
+          textContent: sample
+            ? `${sample.name || 'sample'} · ${sample.durationSec || '?'} s${p.downloading ? ' · downloading model…' : ''}`
+            : (p.message || 'No sample yet (1–30 s clean 16-bit WAV)') })),
         el('span', { className: 'row-btns' },
           link('Choose…', choosePocketSample, { k: 'pocketsample', aria: 'Choose a voice sample' }),
           sample ? armed('Remove', 'Confirm', 'pocketsample_remove', 'pocketsample_remove', 'Remove the voice sample') : null)) : null,
@@ -1092,6 +1096,7 @@
       group('Help', null, null,
         el('div', { className: 'links' },
           link('Setup guide', () => act('setup', true), { k: 'setup' }),
+          armed('Reset setup', 'Confirm reset', 'reset_setup', 'reset_setup', 'Reset Nova settings and re-run setup'),
           link('Show logs', () => act('logs'), { k: 'logs' }),
           link('Save diagnostics', () => act('diagnostics'), { k: 'diagnostics', aria: 'Save a diagnostics file to send when something goes wrong' }),
           // Only once there is one: the latest error anyone saw, in full, for pasting into a report.

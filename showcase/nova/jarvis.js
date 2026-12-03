@@ -53,8 +53,8 @@
       const sx = 1 + st.sq * 0.05, sy = 1 - st.sq * 0.04;
       // Upset (or a voice that's angry or shouting): a tremor.
       const shake = A === 'upset' && st.actA % 0.9 < 0.32 ? Math.sin(t * 48) * 0.6 : st.feel === 'angry' || st.feel === 'shout' ? Math.sin(t * 48) * 0.35 : 0;
-      const breath = 1 + (st.sleepy > 0.5 ? 0.03 : 0.015) * Math.sin(t * 1.4);
-      const wavy = mode === 'talk' || mode === 'listen' ? v : A === 'hype' ? 0.7 : 0.12;
+      const breath = 1 + (st.sleepy > 0.5 ? 0.03 : 0.022) * Math.sin(t * (st.happy > 0.5 ? 2.4 : 1.5));
+      const wavy = mode === 'talk' || mode === 'listen' ? Math.max(v, mode === 'listen' ? 0.35 : 0) : A === 'hype' || st.happy > 0.5 ? 0.7 : st.wide > 0.5 ? 0.5 : 0.16;
       for (const p of dots) {
         // Ripples run over the surface: the voice raises them, a sound wave bulging the points outward.
         const band = Math.sin(p[1] * 7 - t * (mode === 'talk' ? 9 : 3)) * 0.5 + Math.sin(Math.atan2(p[2], p[0]) * 5 + t * 4) * 0.5;
@@ -80,6 +80,11 @@
         put(hx + x, hy + y, d < 0.55 ? L : d < 1 ? L - 1 : 2);
       }
       if (hh === 0) for (let x = -hr; x <= hr; x++) put(hx + x, hy, L);
+      // Expressive heart overlays: happy crescent arc, surprised outer aura, angry pulse, listening ripple.
+      if (st.happy > 0.5) for (let i = -hr - 1; i <= hr + 1; i++) put(hx + i, hy - hr - 2 + Math.round(Math.abs(i) * 0.45), L);
+      else if (st.wide > 0.5 || A === 'remind') for (let i = 0; i < 16; i++) { const a = (i / 16) * TAU; put(hx + Math.cos(a) * (hr + 2.5), hy + Math.sin(a) * (hr + 2.5), L - 1); }
+      else if (st.feel === 'angry' || A === 'upset') for (let i = 0; i < 6; i++) { const a = (i / 6) * TAU + t * 4; put(cx + Math.cos(a) * (rad + 2.5), cy + Math.sin(a) * (rad + 2.5), L); }
+      if (mode === 'listen') for (let i = 0; i < 12; i++) { const a = (i / 12) * TAU - t * 2.2; put(cx + Math.cos(a) * (rad + 1.5 + v * 2), cy + Math.sin(a) * (rad + 1.5 + v * 2), i % 2 ? L : 2); }
       // Thinking: a short arc of light sweeping round the globe, like the HUD scanning.
       if (mode === 'think') for (let i = 0; i < 10; i++) {
         const a = t * 3.2 - i * 0.07;

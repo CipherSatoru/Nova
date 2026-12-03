@@ -90,9 +90,8 @@ pub(crate) fn set_hit_rects(window: &tauri::WebviewWindow, flat: &[f64]) {
         let list: Vec<RectangleInt> = rects.iter().map(|&(x, y, w, h)| RectangleInt::new(x, y, w, h)).collect();
         let region = Region::create_rectangles(&list);
         win.input_shape_combine_region(&region, 0, 0);
-        // Keep Nova floating above every other window (GNOME/Mutter can drop an always-on-top
-        // XWayland window beneath a focused app; pin it explicitly here).
-        win.set_keep_above(!crate::modal_open());
+        // keep_on_top handles z-order periodically and on modal changes; calling set_keep_above here 8x/sec
+        // while moving can flicker XWayland overlays under Mutter.
         // No compositor (a bare X11 window manager): the transparent parts would draw black over the whole screen,
         // so the window is cut down to the same rectangles.
         if !win.screen().is_composited() {
@@ -548,7 +547,7 @@ fn exec_quoted(path: &str) -> Option<String> {
 /// The XDG autostart entry that starts Nova when the user logs in.
 fn autostart_entry(program: &str) -> Option<String> {
     let exec = exec_quoted(program)?;
-    Some(format!("[Desktop Entry]\nType=Application\nName=Nova\nComment=AI desktop companion\nExec={exec}\nIcon=nova\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"))
+    Some(format!("[Desktop Entry]\nType=Application\nName=Nova\nComment=AI desktop companion\nExec={exec}\nIcon=nova\nTerminal=false\nX-GNOME-Autostart-enabled=true\nX-GNOME-Autostart-Delay=8\n"))
 }
 
 /// Whether an autostart entry is switched on: desktops' own "startup apps" settings switch one off by adding

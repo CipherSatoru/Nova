@@ -35,9 +35,9 @@ import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions,
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
 import { ASSISTANT_NAME } from './brand.mjs';
-import { createHermesAgent, hermesRunnable, hermesOneShot, brainModel, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
+import { createHermesAgent, hermesInfo, hermesRunnable, hermesOneShot, brainModel, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
 import { CUSTOM_PROVIDERS, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, getModelsForProviderCustom, getModelsForProviderCustomAsync, getAuthStorageKeysCustom, normalizeCustomBaseUrl, registerCustomProviders } from './custom-providers.mjs';
-import { pocketStatus, POCKET_LANGUAGES, CLOUD_LANGUAGES, CLOUD_VOICES } from './pocketvoice.mjs';
+import { clearLocalCache, isLocalBundleCached, pocketStatus, prefetchLocal, POCKET_LANGUAGES, CLOUD_LANGUAGES, CLOUD_VOICES } from './pocketvoice.mjs';
 import { storeVoiceSample, removeVoiceSample } from './voicesample.mjs';
 import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, LIVE_MODELS, liveModelOf, liveVoiceOf, setLiveModel, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
@@ -305,6 +305,8 @@ async function syncGeminiVoiceKey() {
   else ttsKeys.gemini = (await voiceKey('gemini').catch(() => [null, false]))[1];
 }
 // Point the speaker at a service, with its voice and model. Its key is set after (a change of service clears it).
+const pocketPrefetch = new Set(); // languages whose local model download/warmup started this run
+const pocketDownloading = new Set(); // languages currently fetching the ~200 MB ONNX bundle
 function aimSpeaker(id) {
   speech.setProvider(id);
   speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
@@ -313,6 +315,34 @@ function aimSpeaker(id) {
     speech.setPocketOptions({ mode: config.pocketMode || 'cloud', language: config.pocketLanguage || 'english',
       voice: config.pocketVoiceId || 'jane', dataDir: DATA_DIR });
     speech.setLocalVoice(sample);
+    // The cloning model downloads once (~200 MB) and encodes the sample (~8 s cold): warm it up in the background.
+    if (config.pocketMode === 'local' && sample && !pocketPrefetch.has(`${config.pocketLanguage}|${sample}`)) {
+      const lang = config.pocketLanguage;
+      const key = `${lang}|${sample}`;
+      const cached = isLocalBundleCached(lang);
+      pocketPrefetch.add(key);
+      if (!cached) pocketDownloading.add(lang);
+      // After startup finishes (aimSpeaker first runs before logLine and panelNote exist).
+      setTimeout(() => {
+        logLine('pocket_prefetch', { phase: 'start', lang, cached });
+        prefetchLocal({ language: lang, voicePath: sample,
+          onDone: () => {
+            const wasDownloading = pocketDownloading.delete(lang);
+            logLine('pocket_prefetch', { phase: 'ready', lang });
+            if (wasDownloading) {
+              panelNote('Voice model ready.');
+              menu();
+              if (tts().id === 'pocket' && config.pocketMode === 'local' && VOICE_ON()) speakLine('This is my new voice.');
+            }
+          },
+          onError: (e) => {
+            pocketPrefetch.delete(key);
+            pocketDownloading.delete(lang);
+            logLine('pocket_prefetch', { phase: 'error', code: e?.code, message: String(e?.message ?? e).slice(0, 200) });
+            menu();
+          } });
+      }, 100).unref?.();
+    }
   } else if (TTS[id]?.local) speech.setLocalVoice(studioVoice());
   else if (id === 'gemini') { speech.setVoice(geminiVoice()); speech.setModel(config.geminiModel); }
   else { speech.setVoice(lookVoice()); speech.setModel(config.fishModel); }
@@ -455,11 +485,16 @@ function refreshCatalogs(only) {
     if (config.model !== before) agent = null;
     menu();
   }).catch(() => {});
-  if ((only === 'kilocode' || !only) && signedIn.get('kilocode')) {
-    const prevCount = getCustomModels('kilocode').length;
-    getModelsForProviderCustomAsync('kilocode', auth).then((models) => {
-      if (models && models.length !== prevCount) menu();
-    }).catch(() => {});
+  for (const cp of ['kilocode', 'nvidia', 'groq']) {
+    if ((only === cp || !only) && signedIn.get(cp)) {
+      const prevCount = getCustomModels(cp).length;
+      getModelsForProviderCustomAsync(cp, auth).then((models) => {
+        if (models && models.length !== prevCount) {
+          ensureModel();
+          menu();
+        }
+      }).catch(() => {});
+    }
   }
 }
 const signedIn = new Map();
@@ -567,8 +602,12 @@ const canRun = (p, id) => p === HERMES_PROVIDER
   : p === 'local'
     ? (!!signedIn.get('local') && seesImages(p, id) && parseLocalModelId(id))
     : (!!signedIn.get(p) && (getCustomProvider(p) ? true : seesImages(p, id)) && (getCustomProvider(p) ? getAuthStorageKeysCustom(p, id) : getAuthStorageKeys(p, id)).some((k) => k === p || storedKeys.has(k)));
+const hermesLabel = () => {
+  const m = hermesInfo().model;
+  return m ? `${HERMES_LABEL} (${m})` : HERMES_LABEL;
+};
 const runnable = (p) => p === HERMES_PROVIDER
-  ? (hermesRunnable() ? [{ id: HERMES_MODEL, name: HERMES_LABEL }] : [])
+  ? (hermesRunnable() ? [{ id: HERMES_MODEL, name: hermesLabel() }] : [])
   : p === 'local'
     ? servers().filter((s) => s.ok).map((s) => ({ id: `local:${s.id}`, name: s.label ?? s.id }))
     : (getModelsForProviderCustom(p) ?? getModelsForProvider(p)).filter((m) => canRun(p, m.id));
@@ -1495,6 +1534,7 @@ const liveCall = createLiveCall({
     return createLiveBrain({ emit, key, model: liveModelOf(config), voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
   },
   ui, send, ask, anim: (name) => anim(name),
+  halfDuplex: !MAC, // only the macOS helper cancels echo
   toClassic: () => switchVoiceMode('classic'),
   hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
   newTurn: startRequest,
@@ -1969,15 +2009,20 @@ async function savePocketSample(file) {
     config.pocketVoice = meta;
     config.pocketMode = 'local';
     config.pocketLanguage = POCKET_LANGUAGES[0];
+    clearLocalCache();
+    const cached = isLocalBundleCached(config.pocketLanguage);
     saveConfig(); aimSpeaker('pocket'); menu(); if (onboarding) obState();
-    panelNote(`Voice sample saved: ${meta.name} (${meta.durationSec} s). Cloning stays on this computer.`);
+    panelNote(cached
+      ? `Voice sample saved: ${meta.name} (${meta.durationSec} s). Cloning stays on this computer.`
+      : `Voice sample saved: ${meta.name} (${meta.durationSec} s). Downloading offline cloning model (~200 MB, one-time)…`);
     voiceConfig();
-    if (VOICE_ON()) speakLine('This is my new voice.');
+    if (cached && VOICE_ON()) speakLine('This is my new voice.');
   } catch (e) { panelNote(e.message, true); }
 }
 async function removePocketSample() {
   if (!config.pocketVoice) return;
   try { await removeVoiceSample({ file: config.pocketVoice.file, dataDir: DATA_DIR }); } catch (e) { panelNote(e.message, true); return; }
+  clearLocalCache();
   config.pocketVoice = null; config.pocketMode = 'cloud';
   if (!CLOUD_LANGUAGES.includes(config.pocketLanguage)) config.pocketLanguage = CLOUD_LANGUAGES[0];
   saveConfig(); aimSpeaker('pocket');
@@ -2081,7 +2126,54 @@ function setLogin(on) { login.asked = true; send({ type: 'login_item', on }); }
 
 // The app checks the signed feed and installs (Rust: update()); this side decides what to say and offers the menu item.
 // page: this copy can't replace itself (Linux, installed from a .deb or .rpm), so "install" opens the download page.
-const update = { available: null, told: null, manual: false, installing: false, checking: false, result: null, page: false, done: null };
+const update = { available: null, told: null, manual: false, installing: false, checking: false, result: null, page: false, releaseUrl: null, done: null };
+const isNewerVer = (a, b) => {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
+  }
+  return false;
+};
+async function checkGithubRelease(manual = false) {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': `Nova/${VERSION}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const ver = String(data?.tag_name || '').replace(/^v/i, '');
+    if (!ver) throw new Error('Release tag missing');
+    update.checking = false;
+    if (isNewerVer(ver, VERSION)) {
+      update.available = ver;
+      update.page = true;
+      update.releaseUrl = data.html_url || `https://github.com/${UPDATE_REPO}/releases/latest`;
+      update.result = null;
+      update.manual = false;
+      menu(); panel();
+      if (manual || update.told !== ver) {
+        update.told = ver;
+        say(`Nova ${ver} is out! Click Get ${ver} in Settings or the tray menu to download it.`, 'happy');
+      }
+    } else {
+      update.available = null; update.manual = false;
+      update.result = { ok: true, at: Date.now() };
+      menu(); panel();
+      if (manual) say(`You're up to date (${VERSION}).`, 'happy');
+    }
+  } catch (e) {
+    update.checking = false; update.manual = false;
+    if (manual) {
+      update.result = { ok: false, error: 'Could not check GitHub Releases.' };
+      panel();
+      say(`Couldn't check GitHub Releases right now (${e?.message || 'network error'}).`, 'concerned');
+    } else {
+      panel();
+    }
+  }
+}
 function checkUpdates(manual = false) {
   update.manual = manual;
   if (manual) { update.checking = true; update.result = null; panel(); }
@@ -2089,22 +2181,29 @@ function checkUpdates(manual = false) {
 }
 function installUpdate() {
   if (update.installing) return;
+  if (update.page && update.releaseUrl) {
+    openUrl(update.releaseUrl);
+    panelNote(`Opened Nova ${update.available} on GitHub. Or run: curl -fsSL https://raw.githubusercontent.com/${UPDATE_REPO}/main/get.sh | bash`);
+    say(`I opened Nova ${update.available} on GitHub Releases.`, 'happy');
+    return;
+  }
   update.installing = true; menu();
   send({ type: 'update', install: true });
 }
 function onUpdateStatus(m) {
   logLine('update_status', { state: String(m.state ?? ''), ...(m.version ? { version: String(m.version) } : {}), manual: !!update.manual });
   const manual = update.manual;
+  if (m.state === 'off') {
+    checkGithubRelease(manual);
+    return;
+  }
   update.checking = false;
   // A check in the background that fails says nothing, so it isn't kept as the last problem either.
   const shown = manual || !!update.available;
   const p = m.state !== 'error' ? null : shown ? problem('update', m.error) : explain('update', m.error);
-  update.result = m.state === 'off' ? { ok: true, off: true } : m.state === 'none' ? { ok: true, at: Date.now() } : p ? { ok: false, error: p.text, ...(shown ? linked(p) : {}) } : null;
+  update.result = m.state === 'none' ? { ok: true, at: Date.now() } : p ? { ok: false, error: p.text, ...(shown ? linked(p) : {}) } : null;
   panel();
-  if (m.state === 'off') {
-    update.available = null; update.manual = false; update.installing = false; menu();
-    if (manual) say('Updates are off in this build.', 'happy');
-  } else if (m.state === 'none') {
+  if (m.state === 'none') {
     update.available = null; update.manual = false;
     if (manual) say(`You're up to date (${VERSION}).`, 'happy');
   } else if (m.state === 'available') {
@@ -2413,7 +2512,8 @@ function panelState() {
     // The Shortcuts page's type-to-ask pick: the pairs talk isn't using, or off.
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
-    model: current ? { provider: config.provider, id: config.model, name: current.name, providerLabel: PROVIDER_LABELS[config.provider] ?? config.provider } : null,
+    model: current ? { provider: config.provider, id: config.model, name: config.provider === HERMES_PROVIDER ? hermesLabel() : current.name, providerLabel: PROVIDER_LABELS[config.provider] ?? config.provider } : null,
+    hermes: hermesRunnable() ? hermesInfo() : null,
     providers: MENU_PROVIDERS.map((p) => {
       const meta = AUTH_PROVIDERS.find((x) => x.value === p) ?? getCustomProvider(p);
       const on = !!signedIn.get(p);
@@ -2453,7 +2553,8 @@ function panelState() {
     pocket: tts().id === 'pocket' ? { ok: speech.local?.ok ?? null, reason: speech.local?.reason ?? null,
       message: speech.local?.message ?? null, mode: config.pocketMode || 'cloud',
       language: (config.pocketMode === 'local' ? POCKET_LANGUAGES : CLOUD_LANGUAGES).includes(config.pocketLanguage) ? config.pocketLanguage : (config.pocketMode === 'local' ? POCKET_LANGUAGES[0] : CLOUD_LANGUAGES[0]),
-      voice: CLOUD_VOICES.includes(config.pocketVoiceId) ? config.pocketVoiceId : 'jane', sample: config.pocketVoice ?? null, languages: POCKET_LANGUAGES,
+      voice: CLOUD_VOICES.includes(config.pocketVoiceId) ? config.pocketVoiceId : 'jane', sample: config.pocketVoice ?? null,
+      downloading: pocketDownloading.has(config.pocketLanguage || POCKET_LANGUAGES[0]), languages: POCKET_LANGUAGES,
       cloudLanguages: CLOUD_LANGUAGES, voices: CLOUD_VOICES } : null,
     voice: VOICE_OK ? {
       on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, mute: config.muteWhileTalking !== false, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: !!config.wakeWord, wakeName: wakeName(config),
@@ -2826,6 +2927,13 @@ async function onMenu(id, via) {
   else if (id === 'logs') fs.mkdir(LOG_DIR, { recursive: true, mode: 0o700 }).then(() => openUrl(LOG_DIR)).catch(() => {});
   else if (id === 'diagnostics') saveDiagnostics();
   else if (id === 'setup') send({ type: 'onboarding' });
+  else if (id === 'reset_setup') {
+    clearLocalCache();
+    config.onboarded = false; config.onboardStep = 0; config.introDone = false;
+    config.pocketVoice = null; config.pocketMode = 'cloud';
+    saveConfig(); setLogin(false); menu();
+    send({ type: 'onboarding' });
+  }
   else if (id === 'intro') send({ type: 'onboarding', mode: 'chat' });
   else if (id === 'snap') areaSnap();
   else if (id === 'list') showList({ seconds: 20 });

@@ -3,6 +3,7 @@
 // It speaks through the same { kind:'speech' } messages the overlay already plays — no new player and no new theme.
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 
 export const POCKET_RATE = 24_000;
 export const POCKET_LANGUAGES = ['english_2026-04', 'french_24l', 'german_24l', 'spanish_24l', 'italian_24l', 'portuguese_24l'];
@@ -13,6 +14,112 @@ export const CLOUD_VOICES = ['jane', 'alba', 'bill_boerst', 'caro_davy', 'peter_
   'daan', 'estelle', 'giovanni', 'juergen', 'lola', 'rafael'];
 
 const MAX_IN_FLIGHT = 3;
+const BUNDLE_FILES = [
+  'bundle.json',
+  'tokenizer.model',
+  'bos_before_voice.npy',
+  'text_conditioner_int8.onnx',
+  'flow_lm_main_int8.onnx',
+  'flow_lm_flow_int8.onnx',
+  'mimi_encoder_int8.onnx',
+  'mimi_decoder_int8.onnx',
+];
+
+function defaultCacheRoot() {
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', 'pocket-tts');
+  if (process.platform === 'win32') return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'pocket-tts');
+  return path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'pocket-tts');
+}
+
+/** True when all local ONNX bundle files and sentencepiece.js are already on disk (no network needed). */
+export function isLocalBundleCached(language = POCKET_LANGUAGES[0], cacheDir = null) {
+  const root = cacheDir || defaultCacheRoot();
+  const dir = path.join(root, 'bundles', language);
+  return fs.existsSync(path.join(root, 'sentencepiece.js')) && BUNDLE_FILES.every((f) => fs.existsSync(path.join(dir, f)));
+}
+
+function cleanStaleBundleTemps(language, cacheDir) {
+  const root = cacheDir || defaultCacheRoot();
+  const dir = path.join(root, 'bundles', language);
+  try {
+    if (!fs.existsSync(dir)) return;
+    for (const name of fs.readdirSync(dir)) {
+      const m = /\.tmp-(\d+)$/.exec(name);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      let alive = false;
+      try { process.kill(pid, 0); alive = true; } catch (e) { alive = e?.code === 'EPERM'; }
+      if (!alive) try { fs.rmSync(path.join(dir, name), { force: true }); } catch {}
+    }
+  } catch {}
+}
+
+// Keep one warm local ONNX + encoded-voice session across replies so every sentence doesn't pay an 8 s cold reload.
+const loading = new Map();
+let warmSession = null; // { key, promise, tts }
+export function clearLocalCache() {
+  if (!warmSession) return;
+  try { warmSession.tts?.close?.(); } catch {}
+  warmSession = null;
+}
+
+function sessionKey(options) {
+  return [options.language, options.voice, options.cacheDir || '', !!options.lowMemory, options.temperature ?? 0.7, options.lsdSteps ?? 1].join('|');
+}
+
+export function loadWithRetry(PocketTTS, options, { tries = 8, wait = 1500, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  if (options.mode !== 'local') return PocketTTS.load(options);
+  const key = `${options.language}|${options.cacheDir || ''}`;
+  if (loading.has(key)) return loading.get(key);
+  const p = (async () => {
+    cleanStaleBundleTemps(options.language, options.cacheDir);
+    let last;
+    for (let i = 0; i < tries; i++) {
+      try { return await PocketTTS.load(options); } catch (e) {
+        last = e;
+        if (e?.code !== 'BUNDLE_DOWNLOAD_FAILED') throw e;
+        cleanStaleBundleTemps(options.language, options.cacheDir);
+        await sleep(wait * (i + 1));
+      }
+    }
+    throw last;
+  })().finally(() => loading.delete(key));
+  loading.set(key, p);
+  return p;
+}
+
+/** Starts the one-time local model download in the background, so the first reply doesn't wait for it. */
+export async function prefetchLocal({ language = POCKET_LANGUAGES[0], voicePath = null, cacheDir, importImpl = (s) => import(s), onDone = () => {}, onError = () => {} } = {}) {
+  try {
+    const mod = await importImpl('pocket-tts');
+    const PocketTTS = mod.PocketTTS || mod.default?.PocketTTS;
+    if (!PocketTTS) throw new Error('pocket-tts is not installed');
+    if (voicePath && fs.existsSync(voicePath)) {
+      await getWarmLocal(PocketTTS, { mode: 'local', language, voice: voicePath, ...(cacheDir ? { cacheDir } : {}), lowMemory: true });
+    } else {
+      const tts = await loadWithRetry(PocketTTS, { mode: 'local', language, ...(cacheDir ? { cacheDir } : {}), lowMemory: true });
+      try { tts?.close?.(); } catch {}
+    }
+    onDone();
+  } catch (e) { onError(e); }
+}
+
+async function getWarmLocal(PocketTTS, options) {
+  const k = sessionKey(options);
+  if (warmSession && warmSession.key === k) return warmSession.promise;
+  clearLocalCache();
+  const entry = { key: k, tts: null, promise: null };
+  entry.promise = loadWithRetry(PocketTTS, options).then((tts) => {
+    if (warmSession === entry) entry.tts = tts;
+    else try { tts?.close?.(); } catch {}
+    return tts;
+  }, (e) => {
+    if (warmSession === entry) warmSession = null;
+    throw e;
+  });
+  warmSession = entry;
+  return entry.promise;
+}
 // Voice cues ([warm], [laughing]) are Fish Audio's; Pocket TTS would read them out or fail on bare cues.
 export const plain = (text) => String(text ?? '').replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -58,6 +165,7 @@ export class PocketVoice {
     this.lsdSteps = lsdSteps;
     this.onAudio = onAudio; this.onEnd = onEnd; this.onError = onError;
     this.loadImpl = loadImpl; this.importImpl = importImpl || ((spec) => import(spec));
+    this.sharedSession = this.mode === 'local' && !this.loadImpl;
     this.state = 'idle';
     this.jobs = [];
     this.head = 0;
@@ -97,7 +205,7 @@ export class PocketVoice {
       if (!this.aborted && this.state !== 'done') {
         this.tts = tts;
         this.pump();
-      } else {
+      } else if (!this.sharedSession) {
         try { tts?.close?.(); } catch {}
       }
       return tts;
@@ -118,6 +226,7 @@ export class PocketVoice {
     const mod = await this.importImpl('pocket-tts');
     const PocketTTS = mod.PocketTTS || mod.default?.PocketTTS;
     if (!PocketTTS) throw new Error('pocket-tts is not installed');
+    if (this.sharedSession) return getWarmLocal(PocketTTS, this.options());
     return PocketTTS.load(this.options());
   }
 
@@ -226,7 +335,7 @@ export class PocketVoice {
   }
 
   close() {
-    try { this.tts?.close?.(); } catch {}
+    if (!this.sharedSession) try { this.tts?.close?.(); } catch {}
     this.tts = null;
     this.loading = null;
   }

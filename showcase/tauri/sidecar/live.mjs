@@ -90,13 +90,18 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     const c = m.serverContent;
     if (!c) return;
     if (c.interrupted) {
+      if (heard) emit({ type: 'caption', who: 'user', text: heard, done: true });
       emit({ type: 'interrupted' });
-      audioOut = false; said = ''; turn++;
+      audioOut = false; said = ''; heard = ''; userTurn = true; turn++;
       setState('listening');
     }
     if (c.inputTranscription?.text) {
-      heard += c.inputTranscription.text;
-      emit({ type: 'caption', who: 'user', text: heard, done: false });
+      const t = c.inputTranscription.text;
+      if (t !== heard) {
+        if (heard && t.startsWith(heard)) heard = t;
+        else heard += t;
+        emit({ type: 'caption', who: 'user', text: heard, done: false });
+      }
     }
     for (const p of c.modelTurn?.parts ?? []) {
       const d = p.inlineData;
@@ -108,8 +113,12 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     // Thinking starts with her first output that isn't already her voice (or a tool call), never while they still talk.
     if (live.state === 'listening' && (c.modelTurn?.parts?.length || c.outputTranscription?.text)) setState('thinking');
     if (c.outputTranscription?.text) {
-      said += c.outputTranscription.text;
-      emit({ type: 'caption', who: 'nova', text: said, done: false });
+      const t = c.outputTranscription.text;
+      if (t !== said) {
+        if (said && t.startsWith(said)) said = t;
+        else said += t;
+        emit({ type: 'caption', who: 'nova', text: said, done: false });
+      }
     }
     if (c.turnComplete) { endTurn(); setState('listening'); }
   }
@@ -124,6 +133,7 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
   // Opens a connection (a resumption when resuming); the one before it, if any, is hung up and ignored from then on.
   async function open(resuming) {
     if (resuming && ++tries > RETRIES) return fail('dropped', 'The Live call kept dropping');
+    if (resuming && (audioOut || heard || said)) endTurn();
     const g = ++gen, old = session;
     let ready = false; // until connect() returns, a failure comes back as its error, not as a close
     session = null;

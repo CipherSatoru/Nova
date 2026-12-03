@@ -479,4 +479,30 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(rust, /Some\("live_cancel"\) => Some\(json!\(\{ "type": "live_cancel" \}\)\)/, 'the shell passes live_cancel straight to the sidecar');
 }
 
+{ // Half-duplex mode suppresses echo while her audio plays, and resets immediately on interruption.
+  let tNow = 1000;
+  let brain = null;
+  const pushed = [];
+  const call = createLiveCall({
+    halfDuplex: true,
+    now: () => tNow,
+    makeBrain: async (emit) => {
+      brain = { emit, start: async () => emit({ type: 'state', state: 'listening' }), stop() {}, pushAudio: (d) => pushed.push(d), pushImage() {}, quiet: () => true };
+      return brain;
+    },
+    ui() {}, send() {}, ask: async () => false, toClassic() {},
+  });
+  await call.toggle();
+  const silence = Buffer.alloc(640).toString('base64');
+  const voice = Buffer.alloc(640, 10).toString('base64');
+  brain.emit({ type: 'audio', id: 'live-0', rate: 24000, pcm: Buffer.alloc(48000).toString('base64') }); // 1000ms of audio
+  call.pcm(voice);
+  assert.equal(pushed.length, 0, 'mic suppressed while her voice plays (echo guard)');
+  brain.emit({ type: 'interrupted' });
+  tNow += 10;
+  call.pcm(silence);
+  assert.equal(pushed.length, 1, 'interruption resets playEnd so user mic resumes immediately');
+  call.hangUp('tap');
+}
+
 console.log('livecall tests passed');

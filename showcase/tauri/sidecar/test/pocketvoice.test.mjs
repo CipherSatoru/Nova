@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PocketVoice, pcm16, plain, pocketStatus, POCKET_RATE, CLOUD_VOICES } from '../pocketvoice.mjs';
+import { PocketVoice, pcm16, plain, pocketStatus, loadWithRetry, isLocalBundleCached, POCKET_RATE, CLOUD_VOICES } from '../pocketvoice.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-pocket-'));
 const sample = path.join(tmp, 'me.wav');
@@ -82,5 +82,26 @@ assert.ok(CLOUD_VOICES.includes('jane') && CLOUD_VOICES.includes('alba') && !CLO
   assert.deepEqual(seen, ['First.', 'Second.'], 'strips cues, skips bare cue, and begins before end()');
   assert.deepEqual(order, [8192, 24575], 'emits audio in sentence order even before end()');
   await v4.end();
+}
+
+// loadWithRetry retries transient BUNDLE_DOWNLOAD_FAILED errors and cleans stale .tmp files.
+{
+  const cacheDir = path.join(tmp, 'cache');
+  const bdir = path.join(cacheDir, 'bundles', 'english_2026-04');
+  fs.mkdirSync(bdir, { recursive: true });
+  fs.writeFileSync(path.join(bdir, 'flow_lm_main_int8.onnx.tmp-9999999'), 'partial');
+  assert.equal(isLocalBundleCached('english_2026-04', cacheDir), false);
+  let attempts = 0;
+  const fakeRes = { close() {} };
+  const got = await loadWithRetry({
+    async load() {
+      attempts++;
+      if (attempts < 3) { const e = new Error('network reset'); e.code = 'BUNDLE_DOWNLOAD_FAILED'; throw e; }
+      return fakeRes;
+    },
+  }, { mode: 'local', language: 'english_2026-04', cacheDir }, { tries: 4, wait: 1, sleep: async () => {} });
+  assert.equal(got, fakeRes);
+  assert.equal(attempts, 3);
+  assert.equal(fs.existsSync(path.join(bdir, 'flow_lm_main_int8.onnx.tmp-9999999')), false, 'cleans stale temp files');
 }
 console.log('pocketvoice: ok');

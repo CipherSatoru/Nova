@@ -275,4 +275,18 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
   assert.match(errs[0].message, /403/);
 }
 
+{ // Interrupted clears user heard buffer and ignores cumulative/duplicate outputTranscription chunks.
+  const { t, out, live } = setup();
+  await live.start();
+  const s = t.calls[0];
+  s.server({ serverContent: { inputTranscription: { text: 'hello' } } });
+  s.server({ serverContent: { outputTranscription: { text: 'Hi' } } });
+  s.server({ serverContent: { outputTranscription: { text: 'Hi' } } });
+  s.server({ serverContent: { interrupted: true } });
+  s.server({ serverContent: { inputTranscription: { text: 'next' } } });
+  const captions = out.filter((e) => e.type === 'caption');
+  assert.deepEqual(captions.filter((e) => e.who === 'nova' && !e.done).map((e) => e.text), ['Hi']);
+  assert.equal(captions.at(-1).text, 'next');
+}
+
 console.log('live ok');

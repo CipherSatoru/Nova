@@ -50,15 +50,23 @@ export const CUSTOM_PROVIDERS = [
   {
     value: 'nvidia',
     label: 'NVIDIA NIM',
-    description: 'NVIDIA AI Foundation models',
+    description: 'NVIDIA AI Foundation & Nemotron models',
     methods: ['apikey'],
     apiKeyLabel: 'NVIDIA',
     apiKeyBaseUrl: 'https://integrate.api.nvidia.com/v1',
     models: [
+      { id: 'nvidia/llama-3.3-nemotron-super-49b-v1.5', name: 'Llama 3.3 Nemotron Super 49B v1.5', supportsImages: false },
+      { id: 'nvidia/llama-3.1-nemotron-ultra-253b-v1', name: 'Llama 3.1 Nemotron Ultra 253B', supportsImages: false },
       { id: 'nvidia/llama-3.1-nemotron-70b-instruct', name: 'Llama 3.1 Nemotron 70B', supportsImages: false },
+      { id: 'nvidia/nvidia-nemotron-nano-9b-v2', name: 'Nemotron Nano 9B v2', supportsImages: false },
+      { id: 'nvidia/nemotron-3-nano-30b-a3b', name: 'Nemotron 3 Nano 30B', supportsImages: false },
       { id: 'nvidia/llama-3.1-nemotron-8b-instruct', name: 'Llama 3.1 Nemotron 8B', supportsImages: false },
+      { id: 'nvidia/nemotron-mini-4b-instruct', name: 'Nemotron Mini 4B', supportsImages: false },
+      { id: 'meta/llama-3.3-70b-instruct', name: 'Llama 3.3 70B', supportsImages: false },
       { id: 'meta/llama-3.1-405b-instruct', name: 'Llama 3.1 405B', supportsImages: false },
-      { id: 'meta/llama-3.1-70b-instruct', name: 'Llama 3.1 70B', supportsImages: false },
+      { id: 'deepseek-ai/deepseek-r1', name: 'DeepSeek R1', supportsImages: false },
+      { id: 'deepseek-ai/deepseek-v3.2', name: 'DeepSeek V3.2', supportsImages: false },
+      { id: 'qwen/qwen3-235b-a22b', name: 'Qwen 3 235B', supportsImages: false },
       { id: 'mistralai/mistral-large-2', name: 'Mistral Large 2', supportsImages: false },
       { id: 'google/gemma-2-27b-it', name: 'Gemma 2 27B', supportsImages: false },
       { id: 'microsoft/phi-3.5-mini-instruct', name: 'Phi 3.5 Mini', supportsImages: false },
@@ -68,7 +76,7 @@ export const CUSTOM_PROVIDERS = [
 
 export const CUSTOM_PROVIDER_MAP = Object.fromEntries(CUSTOM_PROVIDERS.map((p) => [p.value, p]));
 
-const kiloModelCache = { models: [], fetchedAt: 0 };
+const dynamicModelCache = new Map(); // provider → { models, fetchedAt }
 
 export const normalizeCustomBaseUrl = (provider, baseUrl) => {
   if (provider === 'kilocode' && (!baseUrl || baseUrl === LEGACY_KILOCODE_BASE_URL)) return KILOCODE_BASE_URL;
@@ -79,9 +87,10 @@ export const getCustomProvider = (id) => CUSTOM_PROVIDER_MAP[id] ?? null;
 
 export const getCustomModels = (id) => {
   const statics = CUSTOM_PROVIDER_MAP[id]?.models ?? [];
-  if (id !== 'kilocode' || !kiloModelCache.models.length) return statics;
+  const cached = dynamicModelCache.get(id)?.models ?? [];
+  if (!cached.length) return statics;
   const seen = new Set(statics.map((m) => m.id));
-  return [...statics, ...kiloModelCache.models.filter((m) => !seen.has(m.id))];
+  return [...statics, ...cached.filter((m) => !seen.has(m.id))];
 };
 
 export const customProviderLabels = () => Object.fromEntries(CUSTOM_PROVIDERS.map((p) => [p.value, p.label]));
@@ -115,28 +124,31 @@ const toRuntimeModel = (provider, m) => ({
   maxThinkingLevel: 'high',
 });
 
-async function fetchKiloCodeModels(apiKey, fetchImpl = fetch) {
+async function fetchDynamicModels(provider, apiKey, fetchImpl = fetch) {
+  const meta = getCustomProvider(provider);
+  if (!meta) return [];
   const now = Date.now();
-  if (kiloModelCache.models.length && now - kiloModelCache.fetchedAt < 10 * 60 * 1000) return kiloModelCache.models;
+  const prev = dynamicModelCache.get(provider);
+  if (prev?.models?.length && now - prev.fetchedAt < 10 * 60 * 1000) return prev.models;
   try {
-    const res = await fetchImpl(`${KILOCODE_BASE_URL}/models`, {
+    const res = await fetchImpl(`${meta.apiKeyBaseUrl}/models`, {
       headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
     });
-    if (!res.ok) return kiloModelCache.models;
+    if (!res.ok) return prev?.models ?? [];
     const data = await res.json();
-    const list = (data.data ?? data.models ?? (Array.isArray(data) ? data : [])).filter((m) => m && typeof m.id === 'string' && m.id);
+    const list = (data.data ?? data.models ?? (Array.isArray(data) ? data : []))
+      .filter((m) => m && typeof m.id === 'string' && m.id && !(provider === 'nvidia' && /embed|rerank|bge-|nvclip|deplot|kosmos|paddleocr/i.test(m.id)));
     const models = list.map((m) => ({
       id: m.id,
       name: (typeof m.name === 'string' && m.name.trim()) ? m.name.trim() : m.id.split('/').pop() || m.id,
       supportsImages: Boolean(m.supports_images ?? m.supportsImages ?? m.architecture?.input_modalities?.includes?.('image')),
       ...(Number.isFinite(m.context_length) && m.context_length > 0 ? { contextWindow: m.context_length } : {}),
     }));
-    kiloModelCache.models = models;
-    kiloModelCache.fetchedAt = now;
+    dynamicModelCache.set(provider, { models, fetchedAt: now });
     return models;
   } catch {
-    return kiloModelCache.models;
+    return prev?.models ?? [];
   }
 }
 
@@ -146,16 +158,16 @@ export const getModelsForProviderCustom = (provider) => {
   return models.length ? models : null;
 };
 
-// Async: merge static + live KiloCode models when the user has an API key, and register them in gg-core.
+// Async: merge static + live remote models when the user has an API key, and register them in gg-core.
 export const getModelsForProviderCustomAsync = async (provider, auth, { fetchImpl = fetch, register = registerRuntimeModels } = {}) => {
   const staticModels = CUSTOM_PROVIDER_MAP[provider]?.models ?? [];
-  if (provider !== 'kilocode' || !auth) return staticModels.length ? staticModels : null;
-  const creds = await auth.getCredentials('kilocode').catch(() => null);
+  if (!['kilocode', 'nvidia', 'groq'].includes(provider) || !auth) return staticModels.length ? staticModels : null;
+  const creds = await auth.getCredentials(provider).catch(() => null);
   const apiKey = creds?.accessToken;
   if (!apiKey) return staticModels.length ? staticModels : null;
-  const dynamic = await fetchKiloCodeModels(apiKey, fetchImpl);
-  if (dynamic.length) register(dynamic.map((m) => toRuntimeModel('kilocode', m)));
-  const merged = getCustomModels('kilocode');
+  const dynamic = await fetchDynamicModels(provider, apiKey, fetchImpl);
+  if (dynamic.length) register(dynamic.map((m) => toRuntimeModel(provider, m)));
+  const merged = getCustomModels(provider);
   return merged.length ? merged : null;
 };
 

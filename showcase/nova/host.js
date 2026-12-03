@@ -365,6 +365,7 @@
         break;
       case 'tool_end':
         settle(e.id, e.isError);
+        if (e.isError && !capR()) a.act('upset');
         break;
       // A drawing's next segment (beats with their places already on screen), or clearing what's drawn.
       case 'draw':
@@ -407,6 +408,11 @@
         if (agentish) { agentish = false; Nova.agentHome?.hatchOff(); }
         if (research) panel()?.end(fromWeb ? 'From the web' : 'Answer');
         research = waveTurn = false;
+        if (!capR() && !nextMood && spoken) {
+          const s = spoken.trim();
+          if (/\b(?:sorry|couldn't|failed|error|unable)\b/i.test(s)) a.act('upset');
+          else if (/[!🎉]|\b(?:done|fixed|ready|welcome|great)\b/i.test(s)) a.act('hype');
+        }
         endTalk();
         if (notchOn()) N().done({ speech: e.speech });
         if (e.listen) waitThenListen(e.listen);
@@ -489,6 +495,7 @@
   // The bubble opens when the call does and again when they speak; between turns her reply stays up.
   // liveOn: a call is open or being made (Esc hangs it up, so Esc is held meanwhile).
   let liveHint = 'Live · Listening…', liveFresh = false, liveOn = false; // fresh: the bubble still says Connecting
+  Nova.liveOn = () => liveOn;
   function onLive(m) {
     const a = getAgent();
     if (m.state) liveOn = m.state !== 'closed';

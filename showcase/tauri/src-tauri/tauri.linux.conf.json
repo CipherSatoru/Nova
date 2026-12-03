@@ -9,6 +9,7 @@
         "bundleMediaFramework": true
       },
       "deb": {
+        "postRemoveScript": "deb/postrm.sh",
         "depends": [
           "libasound2",
           "xdg-utils"
@@ -18,6 +19,7 @@
         ]
       },
       "rpm": {
+        "postRemoveScript": "deb/postrm.sh",
         "depends": [
           "alsa-lib",
           "xdg-utils"

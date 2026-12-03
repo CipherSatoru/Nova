@@ -54,6 +54,25 @@ assert.equal(calls.at(-1).baseUrl, KILOCODE_BASE_URL);
   assert.ok(registered.some((m) => m.provider === 'kilocode' && m.id === 'kilo-auto/free'));
 }
 
+// Dynamic NVIDIA fetch includes Nemotron models and filters embedding/rerank entries.
+{
+  const registered = [];
+  const auth = { getCredentials: async () => ({ accessToken: 'nvapi-test' }) };
+  const fetchImpl = async () => ({
+    ok: true,
+    json: async () => ({
+      data: [
+        { id: 'nvidia/llama-3.3-nemotron-super-49b-v1.5', name: 'Llama 3.3 Nemotron Super 49B v1.5' },
+        { id: 'nvidia/nv-embedqa-e5-v5', name: 'NV Embed' },
+      ],
+    }),
+  });
+  const merged = await getModelsForProviderCustomAsync('nvidia', auth, { fetchImpl, register: (m) => registered.push(...m) });
+  assert.ok(merged.some((m) => m.id === 'nvidia/llama-3.3-nemotron-super-49b-v1.5'));
+  assert.ok(!merged.some((m) => m.id === 'nvidia/nv-embedqa-e5-v5'));
+  assert.ok(registered.some((m) => m.provider === 'nvidia' && m.id === 'nvidia/llama-3.3-nemotron-super-49b-v1.5'));
+}
+
 // Custom providers stay on their own model for summary/memory side calls instead of falling back to Anthropic.
 assert.equal(summaryModelFor('groq', 'llama-3.3-70b-versatile'), 'llama-3.3-70b-versatile');
 assert.equal(summaryModelFor('kilocode', 'kilo-auto/free'), 'kilo-auto/free');

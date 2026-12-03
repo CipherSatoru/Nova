@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createHermesAgent, hermesHome, hermesRunnable, hermesOneShot, ensureHermesSkill, resetHermesProbe, HERMES_PROVIDER, HERMES_MODEL } from '../hermes.mjs';
+import { createHermesAgent, hermesHome, hermesInfo, hermesRunnable, hermesOneShot, ensureHermesSkill, resetHermesProbe, HERMES_PROVIDER, HERMES_MODEL } from '../hermes.mjs';
 import { agentEvents } from '../agentstream.mjs';
 import { cleanWakeName, wakeName, DEFAULT_WAKE_NAME } from '../wakename.mjs';
 import { ASSISTANT_NAME } from '../brand.mjs';
@@ -82,8 +82,12 @@ echo '{"type":"result","exit_code":1,"error":"credentials or agent init failed"}
   const fakeRoot = path.join(tmp, 'root');
   fs.mkdirSync(path.join(fakeRoot, 'Nova', '.hermes', 'skills'), { recursive: true });
   fs.mkdirSync(path.join(fakeRoot, '.hermes'), { recursive: true });
-  fs.writeFileSync(path.join(fakeRoot, '.hermes', 'config.yaml'), 'model: test\n');
+  fs.writeFileSync(path.join(fakeRoot, '.hermes', 'config.yaml'), 'model:\n  default: nvidia/llama-3.3-nemotron-super-49b-v1.5\n  provider: openrouter\n');
   assert.equal(hermesHome({ HOME: fakeRoot }), path.join(fakeRoot, '.hermes'));
+  const hInfo = hermesInfo({ env: { ...env, HOME: fakeRoot }, home: path.join(fakeRoot, '.hermes') });
+  assert.equal(hInfo.model, 'nvidia/llama-3.3-nemotron-super-49b-v1.5');
+  assert.equal(hInfo.provider, 'openrouter');
+  assert.equal(hInfo.source, 'env');
   fs.writeFileSync(path.join(fakeRoot, 'Nova', '.hermes', 'auth.json'), '{}');
   assert.equal(hermesHome({ HOME: fakeRoot }), path.join(fakeRoot, 'Nova', '.hermes'));
 

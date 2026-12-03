@@ -29,10 +29,11 @@ const bundled = path.join(__dirname, 'hermes-bundle', 'hermes');
 const candidates = (env = process.env) => {
   if (env.NOVA_HERMES_BIN) return [env.NOVA_HERMES_BIN];
   const out = [];
-  if (fs.existsSync(bundled)) out.push(bundled);
-  const homeBin = path.join(os.homedir(), '.local', 'bin', process.platform === 'win32' ? 'hermes.exe' : 'hermes');
+  const homeBin = path.join(env.HOME || env.USERPROFILE || os.homedir(), '.local', 'bin', process.platform === 'win32' ? 'hermes.exe' : 'hermes');
+  // Prefer the user's already-installed Hermes CLI when present, falling back to PATH and the bundled copy.
   if (fs.existsSync(homeBin)) out.push(homeBin);
   out.push('hermes');
+  if (fs.existsSync(bundled)) out.push(bundled);
   return out;
 };
 let probe = null;
@@ -72,6 +73,28 @@ export const hermesHome = (env = process.env) => {
   if (fs.existsSync(userHome)) return userHome;
   return novaHome;
 };
+
+/** Inspects active Hermes binary, config directory, and configured model from config.yaml. */
+export function hermesInfo({ env = process.env, home = hermesHome(env) } = {}) {
+  const runnable = hermesRunnable(env);
+  const exe = runnable ? executable(env) : null;
+  const source = !exe ? 'missing'
+    : env.NOVA_HERMES_BIN ? 'env'
+    : path.resolve(exe) === path.resolve(bundled) ? 'bundled'
+    : 'installed';
+  let model = null, provider = null;
+  try {
+    const yaml = fs.readFileSync(path.join(home, 'config.yaml'), 'utf8');
+    const sec = yaml.match(/^model:\s*\n((?:[ \t]+.*\n?)*)/m);
+    if (sec) {
+      model = sec[1].match(/^\s+default:\s*["']?([^"'\n#]+)/m)?.[1]?.trim() || null;
+      provider = sec[1].match(/^\s+provider:\s*["']?([^"'\n#]+)/m)?.[1]?.trim() || null;
+    }
+    if (!model) model = yaml.match(/^model:\s*["']?([^"'\n#{]+)/m)?.[1]?.trim() || null;
+    if (!provider) provider = yaml.match(/^provider:\s*["']?([^"'\n#]+)/m)?.[1]?.trim() || null;
+  } catch {}
+  return { runnable, exe, source, home, model, provider };
+}
 
 /** The identity skill Hermes loads on every Nova turn. Written once, checked by hash so updates land on restart. */
 export function ensureHermesSkill({ home = hermesHome(), name = ASSISTANT_NAME } = {}) {
