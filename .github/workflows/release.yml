@@ -316,6 +316,27 @@ jobs:
           stage "Nova-$P.AppImage" $B/appimage/*.AppImage
           stage "Nova-$P.deb" $B/deb/*.deb
           stage "Nova-$P.rpm" $B/rpm/*.rpm
+          if [ "$P" = "linux-x64" ] && [ -x "$(dirname "$B")/nova" ]; then
+            REL="$(dirname "$B")"
+            TMP="$(mktemp -d)"
+            PKG="$TMP/Nova"
+            mkdir -p "$PKG/sidecar" "$PKG/icons"
+            cp "$REL/nova" "$PKG/nova"
+            for bin in nova-node nova-voice; do
+              if [ -x "$REL/$bin" ]; then
+                cp "$REL/$bin" "$PKG/$bin"
+              else
+                cand=("$GITHUB_WORKSPACE/showcase/tauri/src-tauri/binaries/${bin}-"*)
+                [ -x "${cand[0]}" ] && cp "${cand[0]}" "$PKG/$bin"
+              fi
+            done
+            cp -a "$GITHUB_WORKSPACE/showcase/tauri/sidecar/dist/." "$PKG/sidecar/"
+            cp "$GITHUB_WORKSPACE/showcase/tauri/src-tauri/icons/32x32.png" "$GITHUB_WORKSPACE/showcase/tauri/src-tauri/icons/128x128.png" "$PKG/icons/"
+            chmod +x "$PKG/nova" "$PKG/nova-node" "$PKG/nova-voice" 2>/dev/null || true
+            tar -C "$TMP" -czf "Nova-$P.tar.gz" Nova
+            rm -rf "$TMP"
+            files+=("Nova-$P.tar.gz")
+          fi
           [ ${#files[@]} -gt 0 ] || { echo "No installers were built"; exit 1; }
           printf 'Uploading %s\n' "${files[@]}"
           gh release upload "$TAG" "${files[@]}" --clobber

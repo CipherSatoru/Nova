@@ -106,4 +106,43 @@ EOF
   }
 }
 
+// Regression checks for tools.mjs normalization (texts string->array & key text fallback) on Linux actions.
+{
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'nova-tools-hands-'));
+  const prevHands = process.env.NOVA_HANDS;
+  try {
+    const stub = path.join(tmpDir, 'hands-stub.mjs');
+    const planLog = path.join(tmpDir, 'act-plan.json');
+    await fsp.writeFile(stub, `
+      import fs from 'node:fs';
+      const [cmd, ...rest] = process.argv.slice(2);
+      if (cmd === 'windows') console.log(JSON.stringify({ ok: true, windows: [{ app: 'Notes', title: 'Notes', frontmost: true, bounds: [0, 0, 600, 400] }] }));
+      else if (cmd === 'locate') console.log(JSON.stringify({ ok: true, window: { app: 'Notes', title: 'Notes', bounds: [0, 0, 600, 400] } }));
+      else if (cmd === 'ui') console.log(JSON.stringify({ ok: true, window: { id: 1, app: 'Notes', title: 'Notes', frontmost: true, bounds: [0, 0, 600, 400] }, controls: [], texts: 'Single line text', elsewhere: 'Another pane' }));
+      else if (cmd === 'act') {
+        fs.writeFileSync(${JSON.stringify(planLog)}, rest[0] || '{}');
+        console.log(JSON.stringify({ ok: true, done: ['key Return'], window: { id: 1, app: 'Notes', title: 'Notes', bounds: [0, 0, 600, 400] }, texts: 'Typed fine', elsewhere: 'Footer text', controls: [] }));
+      }
+    `);
+    process.env.NOVA_HANDS = stub;
+    const { createTools } = await import(`../tools.mjs?hands=${Date.now()}`);
+    const { tools } = createTools({ allowActions: () => true, ui: () => {}, ask: async () => true, skipAllow: () => true });
+    const readTool = tools.find((t) => t.name === 'read_window');
+    const actTool = tools.find((t) => t.name === 'act_in_app');
+    assert.ok(readTool && actTool);
+
+    const readOut = await readTool.execute({ target: 'Notes' });
+    assert.ok(!readOut.error, `read_window failed: ${readOut.error}`);
+
+    const actOut = await actTool.execute({ target: 'Notes', steps: [{ do: 'key', text: 'Return' }] });
+    assert.ok(!actOut.error, `act_in_app failed: ${actOut.error}`);
+    const sent = JSON.parse(await fsp.readFile(planLog, 'utf8'));
+    assert.equal(sent.steps?.[0]?.key, 'Return');
+  } finally {
+    if (prevHands === undefined) delete process.env.NOVA_HANDS;
+    else process.env.NOVA_HANDS = prevHands;
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
 console.log('hands-linux & hermes-bridge: ok');

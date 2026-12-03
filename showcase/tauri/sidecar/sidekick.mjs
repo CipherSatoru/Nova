@@ -17,7 +17,7 @@ import {
   getModelsForProvider, getSupportedThinkingLevels, loginChatGPT, ollamaServedContext, parseLocalModelId, pointScale, registerRuntimeModels, resolveClaudeCodeBinary, revokeChatGPTSignIn, signInWithClaudeCode,
   signOutOfClaudeCode, storageKeyProvider,
 } from '@kenkaiiii/gg-core';
-import { execFile, execFileSync, fork } from 'node:child_process';
+import { execFile, execFileSync, fork, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -97,8 +97,59 @@ let intro = null; // the get-to-know-you chat, while it's on
 // The get-to-know-you chat runs in the guide window: its replies and voice go there, not to the desktop.
 // A reply's voice keeps going where it started, even after the chat ends mid-sentence; "stop" goes to both.
 const guideVoices = new Set();
+// Linux native audio fallback: when WebKit2GTK GStreamer audio plugins are missing or suspended (common on KDE/Arch),
+// stream 16-bit PCM directly to paplay/aplay while mirroring muted chunks to the overlay for lip-sync & timing.
+let linuxAudioFallback = process.platform === 'linux' && (
+  process.env.NOVA_LINUX_AUDIO === 'native' ||
+  !['/usr/lib/x86_64-linux-gnu/gstreamer-1.0', '/usr/lib/aarch64-linux-gnu/gstreamer-1.0', '/usr/lib/gstreamer-1.0', '/usr/lib64/gstreamer-1.0']
+    .some((dir) => ['libgstpulseaudio.so', 'libgstpipewire.so', 'libgstalsa.so'].some((f) => existsSync(path.join(dir, f))))
+);
+const nativeAudio = (() => {
+  let active = null; // { id, rate, proc, dead }
+  const stop = () => {
+    if (!active) return;
+    const cur = active; active = null;
+    try { cur.proc.stdin?.end(); } catch {}
+    try { cur.proc.kill('SIGTERM'); } catch {}
+  };
+  const open = (id, rate) => {
+    stop();
+    const r = String(rate || 24000);
+    const tryCmds = [['paplay', ['-p', '--raw', `--rate=${r}`, '--channels=1', '--format=s16le']], ['aplay', ['-q', '-t', 'raw', '-f', 'S16_LE', '-c', '1', '-r', r, '-']]];
+    const startWith = (idx) => {
+      if (idx >= tryCmds.length) return null;
+      const [cmd, args] = tryCmds[idx];
+      let proc;
+      try { proc = spawn(cmd, args, { stdio: ['pipe', 'ignore', 'ignore'] }); }
+      catch { return startWith(idx + 1); }
+      const entry = { id, rate, proc, dead: false };
+      proc.stdin.on('error', () => {});
+      proc.on('error', () => {
+        entry.dead = true;
+        if (active === entry) active = startWith(idx + 1);
+      });
+      proc.on('close', (_code) => { entry.dead = true; if (active === entry) active = null; });
+      return entry;
+    };
+    active = startWith(0);
+    return active;
+  };
+  const handle = (msg) => {
+    if (msg.stop) { stop(); return false; }
+    if (msg.end) { if (active?.id === msg.id) try { active.proc.stdin?.end(); } catch {}; return true; }
+    if (!msg.pcm) return false;
+    const buf = Buffer.from(msg.pcm, 'base64');
+    if (!buf.length) return false;
+    const rate = msg.rate || 44100;
+    if (!active || active.id !== msg.id || active.rate !== rate || active.dead) open(msg.id, rate);
+    if (active && !active.dead) try { active.proc.stdin?.write(buf); } catch {}
+    return true;
+  };
+  return { handle, stop };
+})();
 const ui = (msg) => {
   if (msg.kind === 'speech') {
+    if (linuxAudioFallback && nativeAudio.handle(msg) && msg.pcm) msg = { ...msg, mute: true };
     if (msg.stop) { send({ type: 'onboard', msg }); return send({ type: 'ui', msg }); }
     if (guideVoices.has(msg.id)) { if (msg.end) guideVoices.delete(msg.id); return send({ type: 'onboard', msg }); }
   }
@@ -329,7 +380,7 @@ function aimSpeaker(id) {
       const key = `${lang}|${sample}`;
       const cached = isLocalBundleCached(lang);
       pocketPrefetch.add(key);
-      if (!cached) pocketDownloading.add(lang);
+      if (!cached) { pocketDownloading.add(lang); panel(); }
       // After startup finishes (aimSpeaker first runs before logLine and panelNote exist).
       setTimeout(() => {
         logLine('pocket_prefetch', { phase: 'start', lang, cached });
@@ -337,6 +388,7 @@ function aimSpeaker(id) {
           onDone: () => {
             const wasDownloading = pocketDownloading.delete(lang);
             logLine('pocket_prefetch', { phase: 'ready', lang });
+            panel();
             if (wasDownloading) {
               panelNote('Voice model ready.');
               menu();
@@ -347,6 +399,7 @@ function aimSpeaker(id) {
             pocketPrefetch.delete(key);
             pocketDownloading.delete(lang);
             logLine('pocket_prefetch', { phase: 'error', code: e?.code, message: String(e?.message ?? e).slice(0, 200) });
+            panelNote(`Voice model download failed: ${e?.message || 'check your internet connection'}.`, true);
             menu();
           } });
       }, 100).unref?.();
@@ -1144,7 +1197,7 @@ function makeAgent(cc) {
     controller = new AbortController();
     agentRoute = 'hermes';
     agent = createHermesAgent({
-      cwd: fileDir() || WORKDIR,
+      cwd: brainDir() || WORKDIR,
       allowActions: !!config.allowActions,
       signal: controller.signal,
       bridge: hermesBridge,
@@ -1580,12 +1633,45 @@ const stir = desk.stir;
 // Live mode (livecall.mjs): a tap of the talk chord opens a Gemini Live call with this same prompt and these same
 // tools; Classic never makes one. The key is the Gemini voice key (or the Model page's Gemini key).
 const liveSystem = () => { const l = livePrompt('', { live: true }); return `${system()}\n\n${l.turn}\n${l.memory}`; };
+let liveVisionTimer = null, liveFrameHash = '', liveFrameBusy = false;
+function stopLiveVision() {
+  if (liveVisionTimer) { clearInterval(liveVisionTimer); liveVisionTimer = null; }
+  liveFrameHash = '';
+  liveFrameBusy = false;
+  if (LINUX) send({ type: 'live_stream', on: false });
+}
+function startLiveVision() {
+  if (!LINUX || liveVisionTimer) return;
+  send({ type: 'live_stream', on: true });
+  const tick = async () => {
+    if (!liveCall.open || liveFrameBusy) return;
+    liveFrameBusy = true;
+    try {
+      const r = await shellCall({ type: 'live_frame' }, 4000);
+      if (!r?.ok || !r.data || !liveCall.open) return;
+      const hash = createHash('sha1').update(r.data).digest('hex');
+      if (hash !== liveFrameHash) {
+        liveFrameHash = hash;
+        liveCall.pushImage(r.data, 'image/jpeg');
+      }
+    } finally { liveFrameBusy = false; }
+  };
+  liveVisionTimer = setInterval(tick, 3000);
+  liveVisionTimer.unref?.();
+}
 const liveCall = createLiveCall({
   makeBrain: async (emit) => {
     const [key] = await voiceKey('gemini').catch(() => [null]);
     return createLiveBrain({ emit, key, model: liveModelOf(config), voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
   },
-  ui, send, ask, anim: (name, args) => anim(name, args),
+  ui: (m) => {
+    if (m?.kind === 'live') {
+      if (m.state === 'listening') startLiveVision();
+      else if (m.state === 'closed') stopLiveVision();
+    }
+    ui(m);
+  },
+  send, ask, anim: (name, args) => anim(name, args),
   halfDuplex: !MAC, // only the macOS helper cancels echo
   toClassic: () => switchVoiceMode('classic'),
   hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
@@ -1605,9 +1691,19 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   // Retrying after a usage limit: the unanswered message is dropped from the conversation, and the next model is told.
   const retrying = retryInfo?.text === text ? retryInfo : null, retryCount = retrying?.count ?? 0;
   if (retrying) { retryInfo = retrying; if (session?.messages?.at(-1)?.role === 'user') session.messages.pop(); agent = null; }
-  const handoff = routeForTurn(turnWords || '(system)');
-  if (retrying) retryInfo = null;
-  const notReady = await readyAgent();
+  let handoff = null, notReady = null;
+  try {
+    handoff = routeForTurn(turnWords || '(system)');
+    if (retrying) retryInfo = null;
+    notReady = await readyAgent();
+  } catch (err) {
+    desk.started(news);
+    lastFailed = true;
+    const p = problem('reply', err, { who: PROVIDER_LABELS[config.provider] });
+    console.error('readyAgent failed', err);
+    say(aloud(p), 'concerned');
+    return;
+  }
   // Told once its turn starts, however it goes: the corner and the live state still have the result, so no retries.
   desk.started(news);
   if (notReady) return say(notReady, 'concerned');
@@ -2055,12 +2151,15 @@ async function savePocketSample(file) {
     let raw = String(file ?? '').trim();
     if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) raw = raw.slice(1, -1).trim();
     if (raw.startsWith('~/')) raw = path.join(os.homedir(), raw.slice(2));
-    if (!raw) return panelNote('Choose a WAV file or enter its path first.', true);
+    if (!raw) return panelNote('Choose an audio file or enter its path first.', true);
     const meta = await storeVoiceSample({ file: raw, dataDir: DATA_DIR });
     if (config.pocketVoice?.file) await removeVoiceSample({ file: config.pocketVoice.file, dataDir: DATA_DIR }).catch(() => {});
     config.pocketVoice = meta;
     config.pocketMode = 'local';
     config.pocketLanguage = POCKET_LANGUAGES[0];
+    config.tts = 'pocket';
+    config.replies = 'voice';
+    agentStale = true;
     clearLocalCache();
     const cached = isLocalBundleCached(config.pocketLanguage);
     saveConfig(); aimSpeaker('pocket'); menu(); if (onboarding) obState();
@@ -2881,8 +2980,12 @@ async function onMenu(id, via) {
   else if (id.startsWith('tts:')) setTts(id.slice(4));
   else if (id.startsWith('pocketmode:')) setPocketMode(id.slice(11));
   else if (id.startsWith('pocketlang:')) setPocketLanguage(id.slice(11));
-  else if (id.startsWith('pocketvoice:')) setPocketVoice(id.slice(11));
+  else if (id.startsWith('pocketvoice:')) setPocketVoice(id.slice(12));
   else if (id === 'pocketsample_remove') removePocketSample();
+  else if (id === 'pockettest') {
+    if (tts().id !== 'pocket' || config.replies !== 'voice') { config.tts = 'pocket'; config.replies = 'voice'; agentStale = true; saveConfig(); await useTts('pocket'); menu(); }
+    speakLine(config.pocketMode === 'local' ? 'Hello! This is my cloned voice.' : 'Hello! This is how I sound.');
+  }
   else if (id.startsWith('geminivoice:')) setGeminiVoice(id.slice(12));
   else if (id.startsWith('livemodel:')) {
     if (setLiveModel(config, id.slice(10))) { liveCall.hangUp('switch'); saveConfig(); menu(); }
@@ -3338,8 +3441,9 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   // Copy details: the last error someone saw, with the version and OS, scrubbed (never other text).
   else if (m.type === 'secondbrain') onSecondBrain(m);
   else if (m.type === 'copy_problem') copyProblem(m.from).catch((e) => console.error('copy problem', e));
-  // The shell's answers to what tools asked of it (Linux screenshots and copying).
-  else if (m.type === 'screenshot_done' || m.type === 'clipboard_done') shellAnswer(m);
+  // The shell's answers to what tools asked of it (Linux screenshots, live frames, and copying).
+  else if (m.type === 'screenshot_done' || m.type === 'live_frame_done' || m.type === 'clipboard_done') shellAnswer(m);
+  else if (m.type === 'audio_fallback' && LINUX) { linuxAudioFallback = !!m.on; logLine('linux_audio', { native: linuxAudioFallback }); }
   // A second launch with a flag (nova --talk and friends, bound to keys on Wayland); --summon and --panel the shell does itself.
   else if (m.type === 'cli') onCli(String(m.action ?? '')).catch((e) => console.error('cli', e));
   else if (m.type === 'login_item_status') onLoginStatus(m);
@@ -3357,6 +3461,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   agents.stopAll();
   mcp.dispose();
   closeSpare();
+  stopLiveVision();
+  nativeAudio.stop();
   Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(0));
 });
 

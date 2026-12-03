@@ -53,6 +53,10 @@ static PANEL_HOLD: AtomicBool = AtomicBool::new(false);
 static PANEL_DIALOG_HOLD: AtomicBool = AtomicBool::new(false);
 /// Generation counter for debouncing WindowEvent::Focused(false) blur hides.
 static PANEL_BLUR_SEQ: AtomicUsize = AtomicUsize::new(0);
+/// Remember user-dragged position & stay open until explicitly closed/minimized/toggled once moved.
+static PANEL_USER_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+static PANEL_PINNED: AtomicBool = AtomicBool::new(false);
+static PANEL_PLACING: AtomicBool = AtomicBool::new(false);
 /// True while Settings panel or Onboarding is visible so Linux overlays don't reclaim top-most z-order.
 static MODAL_OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -644,10 +648,28 @@ fn guide_aside(app: AppHandle, on: bool) {
     }
 }
 
-/// The guide hides its title bar, so its top strip calls this to move the window.
+/// The guide or panel hides its title bar, so dragging its header calls this to move the window.
 #[tauri::command]
 fn drag_window(window: WebviewWindow) {
+    if window.label() == PANEL_LABEL {
+        PANEL_PINNED.store(true, Ordering::SeqCst);
+    }
     let _ = window.start_dragging();
+}
+
+/// Minimize the Settings panel (instead of forcing a quit), keeping it restorable from taskbar/tray/nova --panel.
+#[tauri::command]
+fn panel_minimize(app: AppHandle) {
+    PANEL_HOLD.store(true, Ordering::SeqCst);
+    PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+        let _ = w.set_skip_taskbar(false);
+        let _ = w.minimize();
+    }
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(260));
+        PANEL_HOLD.store(false, Ordering::SeqCst);
+    });
 }
 
 /// Screen Recording only takes effect after a relaunch. The guide reopens on the same step after.
@@ -723,7 +745,7 @@ async fn pick_voice_file(app: AppHandle, title: Option<String>) -> Option<String
     if let Some(w) = app.get_webview_window(PANEL_LABEL) {
         d = d.set_parent(&w);
     }
-    d = d.add_filter("WAV audio", &["wav", "wave"]);
+    d = d.add_filter("Audio files", &["wav", "wave", "mp3", "m4a", "ogg", "opus", "flac", "webm", "aac"]);
     let picked = d.blocking_pick_file().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned());
     PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
     PANEL_HOLD.store(false, Ordering::SeqCst);
@@ -853,7 +875,9 @@ pub(crate) fn hide_panel(app: &AppHandle, why: &'static str) {
             return;
         }
         PANEL_CLOSING.store(false, Ordering::SeqCst);
+        PANEL_PINNED.store(false, Ordering::SeqCst);
         if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+            let _ = w.set_skip_taskbar(true);
             let _ = w.hide();
         }
         sync_modal_layers(&app);
@@ -866,7 +890,8 @@ pub(crate) fn hide_panel(app: &AppHandle, why: &'static str) {
 fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
     let existing = app.get_webview_window(PANEL_LABEL);
     if let Some(w) = &existing {
-        if w.is_visible().unwrap_or(false) {
+        let minimized = w.is_minimized().unwrap_or(false);
+        if w.is_visible().unwrap_or(false) && !minimized {
             // On its way out: a toggle lets it go, an open brings it back.
             let closing = PANEL_CLOSING.load(Ordering::SeqCst);
             if toggle || !closing {
@@ -881,6 +906,14 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
             let _ = w.set_focus();
             return;
         }
+        if minimized {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+            activate_window(app, PANEL_LABEL);
+            sync_modal_layers(app);
+            return;
+        }
     }
     // The click that took focus away (and so hid it) is the same one asking to toggle: leave it closed.
     if toggle && PANEL_BLURRED.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
@@ -892,9 +925,10 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
             let b = WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::App("panel/index.html".into()))
                 .title("Nova")
                 .inner_size(PANEL_W, PANEL_H)
-                .resizable(false)
+                .min_inner_size(480.0, 440.0)
+                .resizable(true)
                 .maximizable(false)
-                .minimizable(false)
+                .minimizable(true)
                 .decorations(false)
                 // macOS: the first click acts even while another app is active, instead of only activating Nova.
                 .accept_first_mouse(true)
@@ -910,12 +944,24 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                 Ok(w) => {
                     #[cfg(target_os = "macos")]
                     over_fullscreen(&w);
+                    #[cfg(target_os = "linux")]
+                    linux::configure_webview(&w);
                     let app2 = app.clone();
                     w.on_window_event(move |e| {
                         match e {
+                            tauri::WindowEvent::Moved(pos) => {
+                                if !PANEL_PLACING.load(Ordering::SeqCst) {
+                                    if let Some(pw) = app2.get_webview_window(PANEL_LABEL) {
+                                        if pw.is_visible().unwrap_or(false) && !pw.is_minimized().unwrap_or(false) {
+                                            *PANEL_USER_POS.lock().unwrap() = Some((pos.x, pos.y));
+                                        }
+                                    }
+                                }
+                            }
                             tauri::WindowEvent::Focused(false)
                                 if !PANEL_HOLD.load(Ordering::SeqCst)
-                                    && !PANEL_DIALOG_HOLD.load(Ordering::SeqCst) =>
+                                    && !PANEL_DIALOG_HOLD.load(Ordering::SeqCst)
+                                    && !PANEL_PINNED.load(Ordering::SeqCst) =>
                             {
                                 let seq = PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
                                 let app3 = app2.clone();
@@ -992,15 +1038,25 @@ fn place_panel(app: &AppHandle, w: &WebviewWindow, rect: Option<tauri::Rect>) ->
     let margin = 8.0 * s;
     let h = (PANEL_H * s).min(ah - 2.0 * margin);
     let pw = PANEL_W * s;
+    PANEL_PLACING.store(true, Ordering::SeqCst);
     set_panel_size(w, pw, h, s);
-    let (cx, y, above) = match icon {
-        Some((x, y, iw, ih)) if y + ih / 2.0 < ay + ah / 2.0 => (x + iw / 2.0, (y + ih).max(ay) + gap, false),
-        Some((x, y, iw, _)) => (x + iw / 2.0, y.min(ay + ah) - h - gap, true),
-        None => (ax + aw - pw / 2.0 - margin, ay + gap, false),
+    let custom_pos = *PANEL_USER_POS.lock().unwrap();
+    let (x, y, above) = if let Some((ux, uy)) = custom_pos {
+        let clamped_x = (ux as f64).clamp(ax + margin, (ax + aw - pw - margin).max(ax + margin));
+        let clamped_y = (uy as f64).clamp(ay + margin.min(gap), (ay + ah - h - margin).max(ay));
+        (clamped_x, clamped_y, false)
+    } else {
+        let (cx, y, above) = match icon {
+            Some((x, y, iw, ih)) if y + ih / 2.0 < ay + ah / 2.0 => (x + iw / 2.0, (y + ih).max(ay) + gap, false),
+            Some((x, y, iw, _)) => (x + iw / 2.0, y.min(ay + ah) - h - gap, true),
+            None => (ax + aw - pw / 2.0 - margin, ay + gap, false),
+        };
+        let x = (cx - pw / 2.0).clamp(ax + margin, (ax + aw - pw - margin).max(ax + margin));
+        let y = y.clamp(ay + margin.min(gap), (ay + ah - h - margin).max(ay));
+        (x, y, above)
     };
-    let x = (cx - pw / 2.0).clamp(ax + margin, (ax + aw - pw - margin).max(ax + margin));
-    let y = y.clamp(ay + margin.min(gap), (ay + ah - h - margin).max(ay));
     set_panel_position(w, x, y, s);
+    PANEL_PLACING.store(false, Ordering::SeqCst);
     above
 }
 
@@ -1100,6 +1156,8 @@ fn open_onboarding(app: &AppHandle, mode: Option<&str>) {
     match b.build() {
         Ok(w) => {
             ONBOARDING.store(true, Ordering::Relaxed);
+            #[cfg(target_os = "linux")]
+            linux::configure_webview(&w);
             let _ = w.show();
             let _ = w.set_focus();
             sync_modal_layers(app);
@@ -1303,8 +1361,11 @@ fn build_overlays(app: &AppHandle) -> tauri::Result<()> {
             .build()?;
         w.set_ignore_cursor_events(true)?;
         #[cfg(target_os = "linux")]
-        if unmanaged {
-            linux::set_unmanaged(&w, true, false);
+        {
+            linux::configure_webview(&w);
+            if unmanaged {
+                linux::set_unmanaged(&w, true, false);
+            }
         }
         #[cfg(target_os = "macos")]
         full_frame_rate(&w);
@@ -1783,7 +1844,7 @@ fn log_stdio(name: &str) -> Stdio {
 /// The app's folder: ~/Nova. Before the rename it was ~/Roamies, which becomes ~/Nova the first time it's
 /// needed when there's no ~/Nova yet (datadir.mjs does the same, whichever runs first). If that rename fails, the
 /// old folder is used this run and the next one tries again.
-fn data_root(home: &std::path::Path) -> PathBuf {
+pub(crate) fn data_root(home: &std::path::Path) -> PathBuf {
     let root = home.join("Nova");
     let old = home.join("Roamies");
     if root.exists() || !old.is_dir() {
@@ -2016,6 +2077,14 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
             }
         }
         #[cfg(target_os = "linux")]
+        Some("live_stream") => {
+            linux::set_live_stream(msg.get("on").and_then(Value::as_bool) == Some(true));
+        }
+        #[cfg(target_os = "linux")]
+        Some("live_frame") => {
+            linux::live_frame(app, msg.get("id").cloned().unwrap_or(Value::Null));
+        }
+        #[cfg(target_os = "linux")]
         Some("clipboard") => {
             if let Some(text) = msg.get("text").and_then(Value::as_str) {
                 linux::set_clipboard(text);
@@ -2124,7 +2193,7 @@ fn main() {
         .manage(HighlightChord(Mutex::new(vec!["control".into(), "command".into()])))
         .manage(VoiceModel(Mutex::new(None)))
         .manage(PermGuide(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, panel_hold, pick_folder, pick_voice_file, esc_watch, relaunch, focus_guide, guide_aside, drag_window])
+        .invoke_handler(tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, panel_hold, panel_minimize, pick_folder, pick_voice_file, esc_watch, relaunch, focus_guide, guide_aside, drag_window])
         .on_menu_event(|app, e| match e.id.as_ref() {
             "quit" => app.exit(0),
             "restart" => spawn_sidecar(app),
@@ -2194,6 +2263,8 @@ fn main() {
         .run(|_, e| {
             if matches!(e, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
                 sidecar::QUITTING.store(true, Ordering::SeqCst);
+                #[cfg(target_os = "linux")]
+                linux::stop_screencast();
             }
         });
 }

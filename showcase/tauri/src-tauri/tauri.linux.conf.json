@@ -15,7 +15,13 @@
           "xdg-utils"
         ],
         "recommends": [
-          "libsecret-tools"
+          "libsecret-tools",
+          "gstreamer1.0-plugins-base",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-pipewire",
+          "libasound2-plugins",
+          "python3-gi",
+          "gir1.2-gstreamer-1.0"
         ]
       },
       "rpm": {
@@ -25,7 +31,12 @@
           "xdg-utils"
         ],
         "recommends": [
-          "libsecret"
+          "libsecret",
+          "gstreamer1-plugins-base",
+          "gstreamer1-plugins-good",
+          "pipewire-gstreamer",
+          "alsa-plugins-pulseaudio",
+          "python3-gobject"
         ]
       }
     }

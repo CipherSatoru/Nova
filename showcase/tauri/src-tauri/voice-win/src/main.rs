@@ -173,12 +173,12 @@ const SPEECH_LEVEL: f64 = 0.09;
 // background can keep the level up, but it doesn't keep adding to what was said (#64).
 const STALE_ENDS: f64 = 4.0;
 // Wake listening keeps this much sound while nobody talks, and starts what's said this far before the voice was heard.
-const WAKE_KEEP: f64 = 0.5;
-const WAKE_PREROLL: f64 = 0.3;
+const WAKE_KEEP: f64 = 0.9;
+const WAKE_PREROLL: f64 = 0.6;
 // Something said is read once for the phrase: at its first pause, or this long after it started (the phrase has to
 // come first, so a longer read wouldn't find it anyway).
-const WAKE_PAUSE: f64 = 0.7;
-const WAKE_LONGEST: f64 = 2.5;
+const WAKE_PAUSE: f64 = 0.75;
+const WAKE_LONGEST: f64 = 3.0;
 const WAKE_COOLDOWN: f64 = 2.0;
 
 /// The room's steady noise on the level scale, so background noise (a fan, a TV, a busy room) doesn't count as talking
@@ -197,9 +197,9 @@ impl NoiseFloor {
     // A voice is loud enough above the ambient floor without self-triggering cutoff during continuous speech.
     const ABOVE: f64 = 0.14;
     const VOICE: f64 = 0.2;
-    // Wake phrases spoken from arm's length on laptop mics often register 0.10–0.18 RMS.
-    const WAKE_ABOVE: f64 = 0.06;
-    const WAKE_VOICE: f64 = 0.09;
+    // Wake phrases spoken from arm's length on laptop mics often register 0.06–0.15 RMS.
+    const WAKE_ABOVE: f64 = 0.045;
+    const WAKE_VOICE: f64 = 0.06;
 
     fn step(&mut self, v: f64, now: f64, min_voice: f64, above: f64) -> bool {
         let Some(at) = self.at.replace(now) else {
@@ -857,7 +857,7 @@ impl Voice {
         let scan = self.wake.scan(&text);
         let Some(rest) = scan.rest else {
             if !text.is_empty() {
-                log(&format!("wake: heard {} words, not the phrase", wake::tokens(&text).len()));
+                log(&format!("wake: heard {} words (dist {:?}), not the phrase", wake::tokens(&text).len(), scan.distance));
             }
             return;
         };

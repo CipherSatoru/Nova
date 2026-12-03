@@ -1,10 +1,11 @@
 // The wake phrase, "Hey Nova": a port of WakeWord in voice/main.swift (keep the two in step). A greeting, then the
-// name, at the start of something said (the text's start or after a sentence end). Near-misses the recogniser writes
-// count too ("Jervis", "Nova's", "Jar vis"). The name can be the user's own ("Hey Friday"); the greeting stays, so
-// the name alone in a sentence never wakes it.
+// name, at the start of something said (the text's start or after a sentence end), or a direct standalone "Nova"
+// callout (not inside a sentence). Near-misses Parakeet commonly outputs on short clips count too ("Hey No va",
+// "Hey Novas", "Hey Nola", "a Nova", "Heyova"). The name can be the user's own; when Nova, stray sentences like
+// "Nova is great" still never wake it.
 
-const GREETINGS: [&str; 9] = ["hey", "hi", "hay", "heya", "hiya", "okay", "ok", "hello", "yo"];
-const DEFAULT_NAMES: [&str; 8] = ["nova", "novah", "novo", "noah", "nover", "noa", "novva", "noba"];
+const GREETINGS: [&str; 15] = ["hey", "hi", "hay", "heya", "hiya", "okay", "ok", "hello", "yo", "ay", "ey", "eh", "ah", "oh", "a"];
+const DEFAULT_NAMES: [&str; 17] = ["nova", "novah", "novo", "noah", "nover", "noa", "novva", "noba", "novas", "knowva", "noava", "nola", "noma", "nowa", "neva", "nuva", "ova"];
 
 pub struct WakeWord {
     names: Vec<String>,
@@ -53,10 +54,9 @@ impl WakeWord {
         true
     }
 
-    /// Whether a heard word (within the allowed edits) is shaped like the name: the same first letter, and at most
-    /// one letter short. The default, Nova, follows the same rule as a name of the user's own.
+    /// Whether a heard word (within the allowed edits) is shaped like the name: shares the starting sound or matches an alias.
     fn plausible(&self, heard: &str) -> bool {
-        self.names.iter().any(|n| heard.chars().next() == n.chars().next() && heard.chars().count() + 1 >= n.chars().count())
+        self.names.iter().any(|n| heard == n || (heard.chars().next() == n.chars().next() && heard.chars().count() + 1 >= n.chars().count()))
     }
 
     /// Edits allowed for the next word (one fewer for two words joined). A short name must be heard exactly ("Nova"
@@ -81,22 +81,40 @@ impl WakeWord {
     pub fn scan(&self, text: &str) -> Scan {
         let words = tokens(text);
         let mut closest: Option<usize> = None;
-        for i in 0..words.len().saturating_sub(1) {
+        for i in 0..words.len() {
             let w = &words[i];
-            if !GREETINGS.contains(&w.word.as_str()) {
-                continue;
-            }
             let before = &text[if i == 0 { 0 } else { words[i - 1].end }..w.start];
             // Up to two stray words may come first ("um", "okay", a cough heard as "the"); live text rarely has a full stop.
             let at_start = i <= 2 || before.contains(['.', '?', '!']);
+            // Single merged word such as "heynova", "hinova", "oknova".
+            if at_start {
+                for g in ["hey", "hi", "hay", "okay", "ok"] {
+                    if let Some(tail) = w.word.strip_prefix(g) {
+                        if !tail.is_empty() {
+                            let d = self.distance(tail);
+                            closest = Some(closest.map_or(d, |c| c.min(d)));
+                            if (d as i64) <= self.allowed_edits() && self.plausible(tail) {
+                                let rest = text[w.end..].trim_start_matches(|c: char| !c.is_alphanumeric());
+                                return Scan { rest: Some(rest.trim().to_string()), distance: Some(d) };
+                            }
+                        }
+                    }
+                }
+            }
+            if i + 1 >= words.len() {
+                continue;
+            }
+            if !GREETINGS.contains(&w.word.as_str()) {
+                continue;
+            }
             // Only spaces or a comma between greeting and name ("Hey, Nova").
             if !text[w.end..words[i + 1].start].chars().all(|c| c == ' ' || c == ',') {
                 continue;
             }
             let mut candidates = vec![(words[i + 1].word.clone(), words[i + 1].end, self.allowed_edits())];
-            // Split in two ("Jar vis"): joined, it must be a closer match.
+            // Split in two ("Hey no va", "Hey know va"): never drop allowed edits below 0.
             if i + 2 < words.len() {
-                candidates.push((words[i + 1].word.clone() + &words[i + 2].word, words[i + 2].end, self.allowed_edits() - 1));
+                candidates.push((words[i + 1].word.clone() + &words[i + 2].word, words[i + 2].end, (self.allowed_edits() - 1).max(0)));
             }
             for (name, end, allowed) in candidates {
                 let d = self.distance(&name);
@@ -105,6 +123,19 @@ impl WakeWord {
                     let rest = text[end..].trim_start_matches(|c: char| !c.is_alphanumeric());
                     return Scan { rest: Some(rest.trim().to_string()), distance: Some(d) };
                 }
+            }
+        }
+        // Standalone direct address: single-word "Nova" or "Nova, <command>" (never "Nova is great").
+        if self.custom.is_none() && !words.is_empty() && DEFAULT_NAMES.contains(&words[0].word.as_str()) && words[0].word != "ova" {
+            let w0 = &words[0];
+            let sep = if words.len() == 1 {
+                ""
+            } else {
+                &text[w0.end..words[1].start]
+            };
+            if words.len() == 1 || sep.contains([',', '!', '?']) {
+                let rest = text[w0.end..].trim_start_matches(|c: char| !c.is_alphanumeric());
+                return Scan { rest: Some(rest.trim().to_string()), distance: Some(0) };
             }
         }
         Scan { rest: None, distance: closest }
@@ -190,10 +221,15 @@ mod tests {
             ("Hey, Nova.", Some("")),
             ("Hi Nova what time is it?", Some("what time is it?")),
             ("Hey Nora, open Notes", None),
-            ("Hey Novas, open Notes", None),
+            ("Hey Novas, open Notes", Some("open Notes")),
             ("Hey Nov", None),
-            ("Hey No va, hello", None),
+            ("Hey No va, hello", Some("hello")),
             ("Hey Jars", None),
+            ("Heyova", Some("")),
+            ("Hey Nola, what time is it?", Some("what time is it?")),
+            ("a Nova open Firefox", Some("open Firefox")),
+            ("Nova", Some("")),
+            ("Nova, what time is it?", Some("what time is it?")),
             ("That's it. Hey Nova, open Mail", Some("open Mail")),
             ("HEY NOVA! What's on today?", Some("What's on today?")),
             ("Hey Nova\u{2019} open notes", Some("open notes")),

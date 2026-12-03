@@ -115,4 +115,26 @@ assert.equal((await runInput('/no/such/binary', [])).code, -1);
   assert.deepEqual(waits, [30, 60], 'waits longer each time');
   assert.equal(later.length, 0, 'stops once it works');
 }
+{
+  // Linux keyring unavailable or locked (e.g. Arch / KDE without GNOME keyring): falls back to encrypted dataDir store.
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-sec-linux-'));
+  try {
+    const noKeyring = async () => ({ code: 1, stdout: '', stderr: 'Cannot autolaunch D-Bus without X11 $DISPLAY' });
+    const store = createSecrets({ platform: 'linux', dataDir, exec: noKeyring });
+    await store.set('gemini', 'sk-kde-fallback');
+    const encFile = path.join(dataDir, 'secrets.enc.json');
+    assert.equal(fs.existsSync(encFile), true);
+    assert.equal(fs.statSync(encFile).mode & 0o777, 0o600);
+    assert.equal(await store.get('gemini'), 'sk-kde-fallback');
+    await store.delete('gemini');
+    assert.equal(await store.get('gemini'), null);
+
+    // Without dataDir, missing keyring still reports an error clearly.
+    const bare = createSecrets({ platform: 'linux', exec: noKeyring });
+    await assert.rejects(() => bare.set('gemini', 'sk-fail'), /keyring didn't answer/);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
 console.log('secrets tests: passed');

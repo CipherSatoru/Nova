@@ -645,7 +645,17 @@ def screen_geometry():
     return [0, 0, 1920, 1080]
 
 def capture_raw_screen(tmp_png):
-    # 1. GNOME Shell DBus Screenshot (fast on GNOME Wayland/X11 when permitted)
+    # 0. Reuse live ScreenCast frame if active (zero compositor popups on Wayland)
+    rt_dir = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+    live_jpg = os.path.join(rt_dir, "nova-live-frame.jpg")
+    try:
+        st = os.stat(live_jpg)
+        if st.st_size > 0 and (time.time() - st.st_mtime) < 6.0:
+            shutil.copyfile(live_jpg, tmp_png)
+            return True
+    except Exception:
+        pass
+    # 1. GNOME Shell DBus Screenshot (fast on older GNOME when permitted)
     if os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         try:
             import dbus
@@ -658,15 +668,13 @@ def capture_raw_screen(tmp_png):
                 return True
         except Exception:
             pass
-    # 2. CLI screenshotters (grim on wlroots/Hyprland/Sway, gnome-screenshot, spectacle, scrot)
+    # 2. Silent compositor CLI tools (grim on wlroots/Hyprland/Sway, spectacle -b -n on KDE; never interactive gnome-screenshot)
     cmds = []
     if os.environ.get("WAYLAND_DISPLAY"):
         if shutil.which("grim"):
             cmds.append(["grim", tmp_png])
         if shutil.which("spectacle"):
             cmds.append(["spectacle", "-b", "-n", "-o", tmp_png])
-        if shutil.which("gnome-screenshot"):
-            cmds.append(["gnome-screenshot", "-f", tmp_png])
     if os.environ.get("DISPLAY"):
         if shutil.which("scrot"):
             cmds.append(["scrot", "-o", tmp_png])
@@ -674,7 +682,7 @@ def capture_raw_screen(tmp_png):
             cmds.append(["import", "-window", "root", tmp_png])
     for cmd in cmds:
         try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.5)
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, timeout=2.5)
             if os.path.isfile(tmp_png) and os.path.getsize(tmp_png) > 0:
                 return True
         except Exception:
@@ -856,13 +864,13 @@ def physical_scroll(x, y, direction, amount=4):
 def set_clipboard_text(text):
     if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
         try:
-            subprocess.run(["wl-copy"], input=text.encode("utf-8"), timeout=1.0, check=True)
+            subprocess.run(["wl-copy"], input=text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True, timeout=1.0, check=True)
             return True
         except Exception:
             pass
     if os.environ.get("DISPLAY") and shutil.which("xclip"):
         try:
-            subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode("utf-8"), timeout=1.0, check=True)
+            subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True, timeout=1.0, check=True)
             return True
         except Exception:
             pass
@@ -1148,8 +1156,8 @@ def main():
             "ok": True,
             "window": clean_win(w),
             "controls": controls,
-            "texts": "\n".join(on_t)[:5000],
-            "elsewhere": "\n".join(off_t)[:4000],
+            "texts": on_t[:80],
+            "elsewhere": off_t[:40],
             "note": note,
         }))
         return
@@ -1397,9 +1405,10 @@ def main():
                 continue
 
             if op == "key":
+                key_val = step.get("key") or step.get("text")
                 parsed = step.get("_parsed")
                 if not parsed:
-                    print(json.dumps({"ok": False, "error": f"Step {step_no}: unknown key \"{step.get('key')}\".", "done": done}))
+                    print(json.dumps({"ok": False, "error": f"Step {step_no}: unknown key \"{key_val}\".", "done": done}))
                     return
                 if not borrowed[0]:
                     borrowed[0] = True
@@ -1407,7 +1416,7 @@ def main():
                     sys.stderr.flush()
                 press_combo(parsed["mods"], parsed["key"])
                 refresh_ui()
-                done.append(f"pressed {step.get('key')}")
+                done.append(f"pressed {key_val}")
                 continue
 
             if op == "scroll":
@@ -1444,7 +1453,7 @@ def main():
             "window": clean_win(w),
             "done": done,
             "controls": controls,
-            "texts": "\n".join(on_t)[:5000],
+            "texts": on_t[:80],
         }))
         return
 
@@ -1454,7 +1463,7 @@ if __name__ == "__main__":
     main()
 `;
 
-function runPython(cmd, args, timeout = 25_000) {
+function runPython(cmd, args, timeout = 18_000) {
   const py = process.env.NOVA_PYTHON || 'python3';
   const r = spawnSync(py, ['-c', PY_HELPER], {
     input: JSON.stringify({ cmd, args }),
@@ -1508,12 +1517,14 @@ function main() {
         fail(`Step ${i + 1}: refused unconfirmed click on "${label}".`);
       }
       if (s.do === 'key') {
-        const parsed = parseKeyCombo(s.key);
-        if (!parsed) fail(`Step ${i + 1}: unknown key "${s.key}".`);
+        const keySpec = s.key ?? s.text;
+        const parsed = parseKeyCombo(keySpec);
+        if (!parsed) fail(`Step ${i + 1}: unknown key "${keySpec}".`);
+        s.key = keySpec;
         s._parsed = parsed;
       }
     }
-    out(runPython('act', [JSON.stringify(plan)], 60_000));
+    out(runPython('act', [JSON.stringify(plan)], 35_000));
   }
   if (['windows', 'front', 'locate', 'capture', 'ui', 'locate-control', 'find-text', 'ocr-find', 'refine'].includes(cmd)) {
     out(runPython(cmd, argv.slice(1)));

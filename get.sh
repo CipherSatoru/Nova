@@ -40,7 +40,7 @@ asset_for() {
     Linux-x86_64)
       if have apt-get || have dpkg; then echo "Nova-linux-x64.deb"
       elif have dnf || have yum || have zypper || have rpm; then echo "Nova-linux-x64.rpm"
-      else echo "Nova-linux-x64.AppImage"
+      else echo "Nova-linux-x64.tar.gz"
       fi ;;
     *) return 1 ;;
   esac
@@ -134,6 +134,57 @@ install_linux() {
       say "Nova is installed"
       return 0
       ;;
+    *.tar.gz)
+      dir="${NOVA_APP_DIR:-$HOME/.local/lib/Nova}"
+      bindir="${XDG_BIN_HOME:-$HOME/.local/bin}"
+      apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+      icondir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/128x128/apps"
+      pkill -x nova >/dev/null 2>&1 || true
+      say "-> installing to $dir"
+      ext="$work/extract"
+      mkdir -p "$ext" "$bindir" "$apps" "$icondir" "$(dirname "$dir")"
+      tar -xzf "$file" -C "$ext" || die "couldn't unpack $file."
+      src="$ext/Nova"
+      [ -d "$src" ] || src="$ext"
+      [ -f "$src/nova" ] || die "unexpected archive layout in $file."
+      chmod +x "$src/nova" "$src/nova-node" "$src/nova-voice" 2>/dev/null || true
+      rm -rf "$dir.old"
+      [ -e "$dir" ] && mv "$dir" "$dir.old"
+      mv "$src" "$dir"
+      rm -rf "$dir.old"
+      ln -sf "$dir/nova" "$bindir/nova"
+      [ -f "$dir/icons/128x128.png" ] && cp "$dir/icons/128x128.png" "$icondir/nova.png" || true
+
+      cat > "$apps/nova.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Nova
+Comment=AI desktop companion
+Exec="$dir/nova" %U
+Icon=nova
+Terminal=false
+Categories=Utility;
+EOF
+
+      if ! ldconfig -p 2>/dev/null | grep -q 'libwebkit2gtk-4\.1\.so'; then
+        if have pacman; then
+          warn "Missing system runtime libraries. Install them with: sudo pacman -S --needed webkit2gtk-4.1 gst-plugins-good gst-plugin-pipewire pipewire-pulse pipewire-alsa xdg-utils python-gobject libsecret"
+        else
+          warn "Nova needs WebKitGTK 4.1 (libwebkit2gtk-4.1), GStreamer PipeWire/good plugins, xdg-utils, python-gobject, and libsecret."
+        fi
+      fi
+      case ":$PATH:" in *":$bindir:"*) ;; *) say "Tip: add $bindir to PATH to launch 'nova' from a terminal." ;; esac
+
+      if [ "$open" -eq 1 ]; then
+        if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+          nohup "$dir/nova" >/dev/null 2>&1 &
+        else
+          say "No desktop session found, so Nova wasn't started. Start it from your app menu."
+        fi
+      fi
+      say "Nova is installed in $dir"
+      return 0
+      ;;
   esac
 
   dir="${NOVA_APP_DIR:-$HOME/Applications}"
@@ -186,7 +237,10 @@ uninstall_nova() {
     elif have rpm && rpm -q nova >/dev/null 2>&1; then
       run_priv rpm -e nova || true
     fi
+    rm -rf "${NOVA_APP_DIR:-$HOME/.local/lib/Nova}"
     rm -f "${NOVA_APP_DIR:-$HOME/Applications}/Nova.AppImage" \
+      "${XDG_BIN_HOME:-$HOME/.local/bin}/nova" \
+      "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/128x128/apps/nova.png" \
       "${XDG_DATA_HOME:-$HOME/.local/share}/applications/nova.desktop" \
       "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/nova.desktop" \
       "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/roamies.desktop"

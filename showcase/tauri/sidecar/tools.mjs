@@ -162,10 +162,11 @@ async function launchApp(name, hands) {
 }
 // read_window and act_in_app output: visible controls first, then up to 15 scrolled out of view.
 function controlList(controls, texts = []) {
+  const list = Array.isArray(texts) ? texts : typeof texts === 'string' && texts ? texts.split('\n').map((s) => s.trim()).filter(Boolean) : [];
   const vis = controls.filter((c) => !c.offscreen), off = controls.filter((c) => c.offscreen).slice(0, 15);
   const line = (c) => `${c.id} ${c.role}${c.label ? ` "${c.label}"` : ''}${c.value ? ` = "${c.value}"` : ''}${c.focused ? ' (focused)' : ''}`;
   const labels = new Set(controls.map((c) => c.label));
-  const words = texts.filter((t) => !labels.has(t));
+  const words = list.filter((t) => !labels.has(t));
   return vis.map(line).join('\n')
     + (off.length ? `\nFurther down (draw or click_text with their text scrolls to them): ${off.map((c) => `${c.id} "${c.label || c.role}"`).join(', ')}` : '')
     + (words.length ? `\nText on screen: ${words.join(' | ')}` : '');
@@ -340,7 +341,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     const others = (all?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length;
     const head = `${res.window.app}${res.window.title ? ` — ${res.window.title}` : ''}${others ? ` (front window; ${res.window.app} has ${others} more, which draw with text also searches)` : ''}`;
     if (!res.controls.length) return `${head}\n${res.note}`;
-    return `${head}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
+    const elsewhere = Array.isArray(res.elsewhere) ? res.elsewhere : typeof res.elsewhere === 'string' && res.elsewhere ? res.elsewhere.split('\n').map((s) => s.trim()).filter(Boolean) : [];
+    return `${head}\n${controlList(res.controls, res.texts)}${elsewhere.length ? `\nElsewhere on the page (scrolled out of view): ${elsewhere.join(' | ')}` : ''}`;
   }
   // A yes/no in an input bubble. Stop (or the turn ending) counts as no.
   // Only the yes/no is skipped (skipAllow: the user turned "Skip Allow prompts" on). BLOCK verdicts never reach here.
@@ -887,6 +889,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           for (const [i, s] of steps.entries()) {
             if (s.do === 'click_at' && s.x != null && s.y != null) { const [x, y] = await shotPoint(s.x, s.y); mapped.push({ ...s, x, y, global: true }); }
             else if (live && i < upTo && s.id != null) { const c = live(s.id); mapped.push({ ...s, id: c.id, label: c.label }); }
+            else if (s.do === 'key' && !s.key && s.text) mapped.push({ ...s, key: s.text });
             else mapped.push(s);
           }
           // Delete, pay, send, sign out: ask first, whatever the request was. The helper refuses these clicks without it.

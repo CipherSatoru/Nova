@@ -6,6 +6,7 @@
   const invoke = window.__TAURI__?.core?.invoke;
   if (!invoke) return;
   const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
+  Nova.voiceOut?.setUnavailableHandler?.(() => send({ type: 'audio_fallback', on: true }));
   const typing = (on) => invoke('set_typing', { on }).catch(() => {});
   // Drawings (ink.js) talk to the sidecar (started, waits done, buttons, closed cards) and arm the shell's click watch.
   if (Nova.ink) { Nova.ink.send = send; Nova.ink.invoke = (cmd, args) => invoke(cmd, args).catch(() => {}); }

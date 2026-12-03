@@ -5,6 +5,7 @@
 // use X11 before it starts, and the code that places windows is the same everywhere. What Wayland still takes away
 // (the cursor over other apps, global shortcuts, grabbing the screen) is handled per feature below.
 
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -233,6 +234,41 @@ pub(crate) fn set_typing_focus(window: &tauri::WebviewWindow, on: bool, overlay:
     });
 }
 
+fn configure_webview_widget(widget: &gtk::Widget) {
+    use gtk::glib::translate::ToGlibPtr;
+    use gtk::prelude::{Cast, ContainerExt, ObjectExt};
+    extern "C" {
+        fn webkit_web_view_get_settings(web_view: *mut gtk::ffi::GtkWidget) -> *mut std::ffi::c_void;
+        fn webkit_settings_set_media_playback_requires_user_gesture(settings: *mut std::ffi::c_void, enabled: i32);
+        fn webkit_settings_set_enable_webaudio(settings: *mut std::ffi::c_void, enabled: i32);
+    }
+    if widget.type_().name().contains("WebView") {
+        unsafe {
+            let settings = webkit_web_view_get_settings(widget.to_glib_none().0);
+            if !settings.is_null() {
+                webkit_settings_set_media_playback_requires_user_gesture(settings, 0);
+                webkit_settings_set_enable_webaudio(settings, 1);
+            }
+        }
+        return;
+    }
+    if let Ok(container) = widget.clone().downcast::<gtk::Container>() {
+        for child in container.children() {
+            configure_webview_widget(&child);
+        }
+    }
+}
+
+/// Ensures WebAudio playback in focusless overlays and panels never stalls waiting for a user gesture on KDE/Arch/Wayland.
+pub(crate) fn configure_webview(window: &tauri::WebviewWindow) {
+    let w = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        use gtk::prelude::Cast;
+        let Ok(gw) = w.gtk_window() else { return };
+        configure_webview_widget(gw.upcast_ref::<gtk::Widget>());
+    });
+}
+
 fn activate_on_main(window: &tauri::WebviewWindow) {
     use gtk::glib::prelude::ObjectExt;
     use gtk::glib::translate::ToGlibPtr;
@@ -429,19 +465,26 @@ fn grab_root() -> Result<gtk::gdk_pixbuf::Pixbuf, String> {
     root.pixbuf(0, 0, root.width(), root.height()).ok_or_else(|| "the X server didn't hand over the screen".to_string())
 }
 
-/// Wayland: tries fast desktop-native screenshot paths first (GNOME Shell D-Bus, grim/spectacle/gnome-screenshot),
-/// then the XDG screenshot portal with a short non-interactive probe before falling back to interactive confirmation.
+/// Silent desktop screenshot on Wayland: prefers GNOME Shell D-Bus, grim/spectacle, non-interactive Screenshot portal,
+/// and persistent XDG ScreenCast stream (with restore_token so after a single grant there are zero popups).
+/// Never invokes `interactive: true` automatically during screen viewing or Gemini Live streaming.
 fn portal_screenshot() -> Result<PathBuf, String> {
+    if is_screencast_alive() {
+        let live = live_frame_path();
+        if live.is_file() {
+            return Ok(live);
+        }
+    }
     if let Some(p) = zbus::block_on(gnome_shell_screenshot_async()) {
         return Ok(p);
     }
     if let Some(p) = cli_wayland_screenshot() {
         return Ok(p);
     }
-    if let Ok(p) = zbus::block_on(portal_screenshot_mode(false, Duration::from_millis(2500))) {
+    if let Ok(p) = zbus::block_on(portal_screenshot_mode(false, Duration::from_millis(2200))) {
         return Ok(p);
     }
-    zbus::block_on(portal_screenshot_mode(true, Duration::from_secs(30)))
+    start_screencast(true)
 }
 
 async fn gnome_shell_screenshot_async() -> Option<PathBuf> {
@@ -465,10 +508,9 @@ async fn gnome_shell_screenshot_async() -> Option<PathBuf> {
 fn cli_wayland_screenshot() -> Option<PathBuf> {
     let tmp = std::env::temp_dir().join(format!("nova-cli-shot-{}.png", std::process::id()));
     let s = tmp.to_string_lossy().into_owned();
-    let candidates: [(&str, &[&str]); 3] = [
+    let candidates: [(&str, &[&str]); 2] = [
         ("grim", &[s.as_str()]),
         ("spectacle", &["-b", "-n", "-o", s.as_str()]),
-        ("gnome-screenshot", &["-f", s.as_str()]),
     ];
     for (bin, args) in candidates {
         let _ = std::fs::remove_file(&tmp);
@@ -500,6 +542,341 @@ fn cli_wayland_screenshot() -> Option<PathBuf> {
         }
     }
     None
+}
+
+// ---------- persistent Wayland ScreenCast streaming (PipeWire + GStreamer, zero repeated prompts) ----------
+
+struct ScreencastWorker {
+    child: Option<std::process::Child>,
+    keepalive: Option<std::sync::mpsc::Sender<()>>,
+}
+
+static SCREENCAST: OnceLock<std::sync::Mutex<ScreencastWorker>> = OnceLock::new();
+
+fn screencast_lock() -> &'static std::sync::Mutex<ScreencastWorker> {
+    SCREENCAST.get_or_init(|| std::sync::Mutex::new(ScreencastWorker { child: None, keepalive: None }))
+}
+
+fn screencast_token_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    Some(crate::data_root(&home).join("Data").join("screencast-token.txt"))
+}
+
+fn read_screencast_token() -> Option<String> {
+    let p = screencast_token_path()?;
+    let s = std::fs::read_to_string(p).ok()?;
+    let t = s.trim().to_owned();
+    (!t.is_empty()).then_some(t)
+}
+
+fn save_screencast_token(token: &str) {
+    let Some(p) = screencast_token_path() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if std::fs::write(&p, token).is_ok() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+pub(crate) fn live_frame_path() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("nova-live-frame-{}.jpg", std::process::id()))
+}
+
+fn is_screencast_alive() -> bool {
+    let Ok(mut g) = screencast_lock().lock() else { return false };
+    let Some(ref mut ch) = g.child else { return false };
+    match ch.try_wait() {
+        Ok(None) => true,
+        _ => {
+            g.child = None;
+            g.keepalive = None;
+            false
+        }
+    }
+}
+
+pub(crate) fn stop_screencast() {
+    if let Ok(mut g) = screencast_lock().lock() {
+        g.keepalive.take();
+        if let Some(mut ch) = g.child.take() {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        }
+    }
+    let p = live_frame_path();
+    let _ = std::fs::remove_file(&p);
+}
+
+const PY_PIPEWIRE_WORKER: &str = r#"
+import gi, os, sys, time
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+node_id, out_path = sys.argv[1], sys.argv[2]
+pipe_desc = f'pipewiresrc fd=0 path={node_id} do-timestamp=true ! videoconvert ! videoscale ! video/x-raw,width=[1,1280] ! jpegenc quality=80 ! appsink name=sink max-buffers=1 drop=true sync=false'
+pipe = Gst.parse_launch(pipe_desc)
+sink = pipe.get_by_name("sink")
+pipe.set_state(Gst.State.PLAYING)
+tmp = out_path + ".tmp"
+last_w = 0.0
+wrote_first = False
+try:
+    bus = pipe.get_bus()
+    while True:
+        sample = sink.emit("try-pull-sample", 400_000_000)
+        if sample:
+            now = time.monotonic()
+            if not wrote_first or (now - last_w) >= 0.85:
+                buf = sample.get_buffer()
+                ok, info = buf.map(Gst.MapFlags.READ)
+                if ok:
+                    try:
+                        with open(tmp, "wb") as f:
+                            f.write(info.data)
+                        os.replace(tmp, out_path)
+                        last_w = now
+                        if not wrote_first:
+                            wrote_first = True
+                            sys.stdout.write("READY\n")
+                            sys.stdout.flush()
+                    finally:
+                        buf.unmap(info)
+        msg = bus.pop_filtered(Gst.MessageType.ERROR | Gst.MessageType.EOS)
+        if msg:
+            break
+finally:
+    pipe.set_state(Gst.State.NULL)
+"#;
+
+async fn open_screencast_portal() -> Result<(zbus::Connection, String, u32, zbus::OwnedFd), String> {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use futures_core::Stream;
+    use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant as V};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let err = |e: zbus::Error| e.to_string();
+    let conn = Connection::session().await.map_err(err)?;
+    let me = conn.unique_name().map(|n| n.to_string()).ok_or("no session bus name")?;
+    let portal = Proxy::new(&conn, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.ScreenCast").await.map_err(err)?;
+
+    let next_req = |tag: &str| {
+        let tok = format!("nova_sc_{}_{}_{}", tag, std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+        let path = portal_request_path(&me, &tok);
+        (tok, path)
+    };
+
+    // 1. CreateSession
+    let (tok1, req1_path) = next_req("create");
+    let req1 = Proxy::new(&conn, "org.freedesktop.portal.Desktop", req1_path, "org.freedesktop.portal.Request").await.map_err(err)?;
+    let mut ans1 = std::pin::pin!(req1.receive_signal("Response").await.map_err(err)?);
+    let sess_tok = format!("nova_sess_{}_{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+    let mut opts1: HashMap<&str, V> = HashMap::new();
+    opts1.insert("handle_token", V::from(tok1.as_str()));
+    opts1.insert("session_handle_token", V::from(sess_tok.as_str()));
+    let _: OwnedObjectPath = portal.call("CreateSession", &(opts1,)).await.map_err(|e| format!("ScreenCast unavailable ({e})"))?;
+    let m1 = within(Duration::from_secs(5), std::future::poll_fn(|cx| ans1.as_mut().poll_next(cx)))
+        .await.ok_or("ScreenCast CreateSession timed out")?.ok_or("ScreenCast CreateSession closed")?;
+    let (c1, r1): (u32, HashMap<String, OwnedVariant>) = m1.body().deserialize().map_err(err)?;
+    if c1 != 0 {
+        return Err("Couldn't start Wayland screen sharing.".into());
+    }
+    let session_path = r1.get("session_handle")
+        .and_then(|v| v.downcast_ref::<&str>().ok().map(str::to_owned).or_else(|| v.downcast_ref::<&zbus::wire::ObjectPath<'_>>().ok().map(|o| o.to_string())))
+        .ok_or("portal gave no ScreenCast session handle")?;
+
+    // 2. SelectSources (MONITOR + EMBEDDED cursor + persist_mode=2 across restarts)
+    let (tok2, req2_path) = next_req("select");
+    let req2 = Proxy::new(&conn, "org.freedesktop.portal.Desktop", req2_path, "org.freedesktop.portal.Request").await.map_err(err)?;
+    let mut ans2 = std::pin::pin!(req2.receive_signal("Response").await.map_err(err)?);
+    let mut opts2: HashMap<&str, V> = HashMap::new();
+    let saved_tok = read_screencast_token();
+    opts2.insert("handle_token", V::from(tok2.as_str()));
+    opts2.insert("types", V::from(1u32));
+    opts2.insert("multiple", V::from(false));
+    opts2.insert("cursor_mode", V::from(2u32));
+    opts2.insert("persist_mode", V::from(2u32));
+    if let Some(ref rt) = saved_tok {
+        opts2.insert("restore_token", V::from(rt.as_str()));
+    }
+    let sess_obj = zbus::wire::ObjectPath::try_from(session_path.as_str()).map_err(|_| "bad session path".to_string())?;
+    let _: OwnedObjectPath = portal.call("SelectSources", &(&sess_obj, opts2)).await.map_err(err)?;
+    let m2 = within(Duration::from_secs(5), std::future::poll_fn(|cx| ans2.as_mut().poll_next(cx)))
+        .await.ok_or("ScreenCast SelectSources timed out")?.ok_or("ScreenCast SelectSources closed")?;
+    let (c2, _): (u32, HashMap<String, OwnedVariant>) = m2.body().deserialize().map_err(err)?;
+    if c2 != 0 {
+        return Err("Couldn't select display for screen sharing.".into());
+    }
+
+    // 3. Start (silent if restore_token is valid; otherwise one-time share permission dialog)
+    let (tok3, req3_path) = next_req("start");
+    let req3 = Proxy::new(&conn, "org.freedesktop.portal.Desktop", req3_path, "org.freedesktop.portal.Request").await.map_err(err)?;
+    let mut ans3 = std::pin::pin!(req3.receive_signal("Response").await.map_err(err)?);
+    let mut opts3: HashMap<&str, V> = HashMap::new();
+    opts3.insert("handle_token", V::from(tok3.as_str()));
+    let _: OwnedObjectPath = portal.call("Start", &(&sess_obj, "", opts3)).await.map_err(err)?;
+    let m3 = within(Duration::from_secs(45), std::future::poll_fn(|cx| ans3.as_mut().poll_next(cx)))
+        .await.ok_or("Screen sharing confirmation timed out.")?.ok_or("Screen sharing confirmation cancelled.")?;
+    let (c3, r3): (u32, HashMap<String, OwnedVariant>) = m3.body().deserialize().map_err(err)?;
+    if c3 != 0 {
+        return Err("Screen sharing wasn't allowed (share dialog cancelled or denied).".into());
+    }
+    if let Some(rt) = r3.get("restore_token").and_then(|v| v.downcast_ref::<&str>().ok()) {
+        save_screencast_token(rt);
+    }
+    let node_id = r3.get("streams")
+        .and_then(|v| v.downcast_ref::<&zbus::wire::Array<'_>>().ok())
+        .and_then(|arr| arr.iter().next())
+        .and_then(|el| el.downcast_ref::<&zbus::wire::Structure<'_>>().ok())
+        .and_then(|st| st.fields().first())
+        .and_then(|f| f.downcast_ref::<u32>().ok())
+        .ok_or("ScreenCast portal returned no PipeWire stream")?;
+
+    // 4. OpenPipeWireRemote
+    let empty: HashMap<&str, V> = HashMap::new();
+    let pw_fd: zbus::OwnedFd = portal.call("OpenPipeWireRemote", &(&sess_obj, empty)).await.map_err(err)?;
+    Ok((conn, session_path, node_id, pw_fd))
+}
+
+fn start_screencast(allow_prompt: bool) -> Result<PathBuf, String> {
+    if is_screencast_alive() {
+        let p = live_frame_path();
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    if !allow_prompt && read_screencast_token().is_none() {
+        return Err("no saved screencast permission yet".into());
+    }
+    let (conn, _sess_path, node_id, pw_fd) = zbus::block_on(open_screencast_portal())?;
+    let out = live_frame_path();
+    let _ = std::fs::remove_file(&out);
+    let std_fd: std::os::fd::OwnedFd = pw_fd.into();
+    let mut child = std::process::Command::new("python3")
+        .arg("-c")
+        .arg(PY_PIPEWIRE_WORKER)
+        .arg(node_id.to_string())
+        .arg(out.to_string_lossy().as_ref())
+        .stdin(std::process::Stdio::from(std_fd))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("ScreenCast pipeline couldn't start (needs python3 + GStreamer pipewiresrc): {e}"))?;
+
+    // Wait up to 4s for READY from worker
+    if let Some(stdout) = child.stdout.take() {
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        while std::time::Instant::now() < deadline {
+            if out.is_file() && std::fs::metadata(&out).is_ok_and(|m| m.len() > 0) {
+                break;
+            }
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let _ = reader.read_line(&mut line);
+    }
+    if !out.is_file() || std::fs::metadata(&out).is_ok_and(|m| m.len() == 0) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Wayland screen stream failed to capture a frame (make sure gstreamer1.0-pipewire and python3-gi are installed).".into());
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let _keep = conn;
+        let _ = rx.recv();
+    });
+    if let Ok(mut g) = screencast_lock().lock() {
+        if let Some(mut old) = g.child.take() {
+            let _ = old.kill();
+            let _ = old.wait();
+        }
+        g.keepalive = Some(tx);
+        g.child = Some(child);
+    }
+    Ok(out)
+}
+
+pub(crate) fn set_live_stream(on: bool) {
+    if !on {
+        stop_screencast();
+        return;
+    }
+    if session() == Session::Wayland && !is_screencast_alive() && read_screencast_token().is_some() {
+        std::thread::spawn(|| {
+            let _ = start_screencast(false);
+        });
+    }
+}
+
+fn b64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let b0 = c[0] as usize;
+        let b1 = *c.get(1).unwrap_or(&0) as usize;
+        let b2 = *c.get(2).unwrap_or(&0) as usize;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[(n >> 18) & 63] as char);
+        out.push(T[(n >> 12) & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n & 63] as char } else { '=' });
+    }
+    out
+}
+
+pub(crate) fn live_frame(app: &AppHandle, id: Value) {
+    let app2 = app.clone();
+    if session() == Session::X11 {
+        let _ = app.run_on_main_thread(move || {
+            let b64 = grab_root().and_then(|shot| {
+                let (w, h) = fit(shot.width(), shot.height(), 1280);
+                let out = if (w, h) == (shot.width(), shot.height()) { Some(shot) } else { shot.scale_simple(w, h, gtk::gdk_pixbuf::InterpType::Bilinear) };
+                let out = out.ok_or_else(|| "resize failed".to_string())?;
+                out.save_to_bufferv("jpeg", &[("quality", "75")]).map_err(|e| e.to_string())
+            }).map(|buf| b64_encode(&buf));
+            let msg = match b64 {
+                Ok(data) => json!({ "type": "live_frame_done", "id": id, "ok": true, "data": data }),
+                Err(e) => json!({ "type": "live_frame_done", "id": id, "ok": false, "error": e }),
+            };
+            crate::to_sidecar(&app2, &msg);
+        });
+        return;
+    }
+    std::thread::spawn(move || {
+        let path = if is_screencast_alive() && live_frame_path().is_file() {
+            Ok(live_frame_path())
+        } else if let Some(p) = cli_wayland_screenshot() {
+            Ok(p)
+        } else {
+            Err("no silent capture active".to_string())
+        };
+        let b64 = path.and_then(|p| {
+            let bytes = if p == live_frame_path() {
+                std::fs::read(&p).map_err(|e| e.to_string())
+            } else {
+                let pb = gtk::gdk_pixbuf::Pixbuf::from_file(&p).map_err(|e| e.to_string())?;
+                remove_portal_file(&p);
+                let (w, h) = fit(pb.width(), pb.height(), 1280);
+                let out = if (w, h) == (pb.width(), pb.height()) { Some(pb) } else { pb.scale_simple(w, h, gtk::gdk_pixbuf::InterpType::Bilinear) };
+                out.ok_or_else(|| "resize failed".to_string())?.save_to_bufferv("jpeg", &[("quality", "75")]).map_err(|e| e.to_string())
+            }?;
+            Ok(b64_encode(&bytes))
+        });
+        let msg = match b64 {
+            Ok(data) => json!({ "type": "live_frame_done", "id": id, "ok": true, "data": data }),
+            Err(e) => json!({ "type": "live_frame_done", "id": id, "ok": false, "error": e }),
+        };
+        crate::to_sidecar(&app2, &msg);
+    });
 }
 
 async fn portal_screenshot_mode(interactive: bool, limit: Duration) -> Result<PathBuf, String> {
@@ -624,7 +1001,7 @@ pub(crate) fn screenshot(app: &AppHandle, id: Value, file: String) {
 }
 
 fn remove_portal_file(path: &Path) {
-    if path.is_file() {
+    if path != live_frame_path() && path.is_file() {
         let _ = std::fs::remove_file(path);
     }
 }

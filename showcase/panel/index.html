@@ -18,8 +18,12 @@
       <span class="ver" id="ver"></span>
       <!-- Updates, on every page: Check for updates, then Update to x (it installs and restarts), then Done. -->
       <button class="px btn ghost mini" type="button" id="head-update" hidden></button>
-      <!-- Quit, at the end of the row: the first press turns it into Confirm for a few seconds. -->
-      <button class="link danger arm head-quit" type="button" id="head-quit" aria-pressed="false" aria-label="Quit Nova"><span class="no" aria-hidden="true">Quit</span><span class="yes" aria-hidden="true">Confirm</span></button>
+      <div class="head-actions">
+        <!-- Quit, top right: the first press turns it into Confirm for a few seconds. -->
+        <button class="link danger arm head-quit" type="button" id="head-quit" aria-pressed="false" aria-label="Quit Nova"><span class="no" aria-hidden="true">Quit</span><span class="yes" aria-hidden="true">Confirm</span></button>
+        <button class="px btn ghost mini win-btn" type="button" id="head-min" aria-label="Minimize panel" title="Minimize">_</button>
+        <button class="px btn ghost mini win-btn" type="button" id="head-close" aria-label="Close panel" title="Close (Esc)">×</button>
+      </div>
     </div>
     <p class="by" id="by"></p>
     <!-- What it's doing and the model, for screen readers; on screen the LED shows it. -->

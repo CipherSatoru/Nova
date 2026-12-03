@@ -10,6 +10,7 @@
   const ADAPT = !!window.NOVA_LINUX, MAX_LEAD = 0.42, JITTER = 0.65;
   let lead = LEAD, late = false;
   let ac = null, out = null, meter = null, buf = null, id = null, endAt = 0, live = [], lv = 0;
+  let onUnavailable = null, blockedReported = false, blockedHits = 0;
   // How fast the voice talks (characters a second), learned from each whole reply: its audio length against how much
   // text it said. Drawings pace their marks to it (ink.js).
   let rate = 15, secs = 0;
@@ -25,12 +26,21 @@
     if (!ac) {
       // Fish sends 44.1 kHz; a context at the same rate avoids resampling every chunk (older WebKit can't set it).
       // Gemini's 24 kHz chunks say their own rate and are resampled as they play.
-      try { ac = new AudioContext({ sampleRate: 44100, latencyHint: 'interactive' }); } catch { ac = new AudioContext({ latencyHint: 'interactive' }); }
-      out = ac.createGain();
-      meter = ac.createAnalyser(); meter.fftSize = 512; buf = new Float32Array(meter.fftSize);
-      out.connect(meter); meter.connect(ac.destination);
+      try {
+        try { ac = new AudioContext({ sampleRate: 44100, latencyHint: 'interactive' }); } catch { ac = new AudioContext({ latencyHint: 'interactive' }); }
+        out = ac.createGain();
+        meter = ac.createAnalyser(); meter.fftSize = 512; buf = new Float32Array(meter.fftSize);
+        out.connect(meter); meter.connect(ac.destination);
+      } catch {
+        ac = null;
+        if (!blockedReported && onUnavailable) { blockedReported = true; onUnavailable(); }
+        return null;
+      }
     }
-    if (ac.state !== 'running') ac.resume().catch(() => {});
+    if (ac.state !== 'running') {
+      const p = ac.resume();
+      if (p?.catch) p.catch(() => {});
+    }
     return ac;
   };
 
@@ -53,17 +63,30 @@
 
   const play = (m) => {
     const a = ctx();
+    if (!a) return;
+    if (a.state !== 'running') {
+      blockedHits++;
+      if (blockedHits >= 3 && !blockedReported && onUnavailable) {
+        blockedReported = true;
+        onUnavailable();
+      }
+    } else {
+      blockedHits = 0;
+    }
     const fresh = m.id !== id;
     if (fresh) { stop(); id = m.id; secs = 0; sched = []; if (!late) lead = Math.max(LEAD, lead * 0.75); late = false; }
     const b = pcm(m.pcm, m.rate || 44100), s = a.createBufferSource();
     s.buffer = b; s.connect(out);
     const now = a.currentTime;
+    const gainTarget = m.mute ? 0 : 1;
     // A new reply fades in over 30 ms (a replaced reply's tail never plays at full level). Don't duck mid-reply if
     // live briefly emptied between chunks, which causes audible clicks on streamed audio.
     if (fresh) {
       out.gain.cancelScheduledValues(now);
       out.gain.setValueAtTime(0, now);
-      out.gain.linearRampToValueAtTime(1, now + 0.03);
+      out.gain.linearRampToValueAtTime(gainTarget, now + 0.03);
+    } else if (m.mute && out.gain.value !== 0) {
+      out.gain.setValueAtTime(0, now);
     }
     const gap = endAt ? now - endAt : 0; // > 0: what was queued has already played out
     let cushion = LEAD;
@@ -123,6 +146,7 @@
       return buf;
     },
     stop,
+    setUnavailableHandler(fn) { onUnavailable = typeof fn === 'function' ? fn : null; },
     // Make the audio context ahead of the first reply (host.js calls it when a request starts), so the first
     // chunk doesn't pay for creating it.
     warm() { try { ctx(); } catch { /* no audio */ } },

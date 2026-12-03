@@ -278,6 +278,12 @@
     if (fresh) freshTimer = setTimeout(() => state && updateButton(), FRESH - (Date.now() - u.result.at) + 50);
   }
   $('head-update').addEventListener('click', () => act(state?.update?.available ? 'install_update' : 'update'));
+  $('head-min')?.addEventListener('click', () => invoke('panel_minimize').catch(() => hide()));
+  $('head-close')?.addEventListener('click', () => hide());
+  document.querySelector('.head')?.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest?.('button, a, input, select, .btn, .link, .arm')) return;
+    invoke('drag_window').catch(() => {});
+  });
   // Quit asks first: the first press turns it into Confirm for 4 s, the second quits.
   const quitB = $('head-quit');
   let quitTimer = 0;
@@ -818,14 +824,14 @@
   let pocketSampleDraft = '';
   function usePocketSamplePath(raw) {
     const clean = String(raw ?? '').trim();
-    if (!clean) return note('Enter the path to a 16-bit WAV file or use Choose…', true);
+    if (!clean) return note('Enter the path to an audio file (WAV, MP3, M4A, OGG, FLAC) or use Choose…', true);
     pocketSampleDraft = '';
     send({ type: 'panel_pocket_sample', path: clean });
   }
   function choosePocketSample() {
-    invoke('pick_voice_file', { title: 'Choose a voice sample (WAV)' }).then((file) => {
+    invoke('pick_voice_file', { title: 'Choose a voice sample (WAV, MP3, M4A, OGG, FLAC)' }).then((file) => {
       if (file) usePocketSamplePath(file);
-    }).catch(() => note('Could not open the file chooser. Paste the WAV file path below instead.', true));
+    }).catch(() => note('Could not open the file chooser. Paste the file path below instead.', true));
   }
   function pocketRows() {
     const p = state.pocket;
@@ -833,8 +839,8 @@
     const langs = mode === 'local' ? (p.languages || []) : (p.cloudLanguages || []);
     const sample = p.sample;
     const pathInput = el('input', {
-      type: 'text', value: pocketSampleDraft, placeholder: sample ? 'Replace with another .wav path…' : '/path/to/voice-sample.wav',
-      'aria-label': 'Voice sample WAV path', autocomplete: 'off', spellcheck: false, maxLength: 1000,
+      type: 'text', value: pocketSampleDraft, placeholder: sample ? 'Replace with another audio file…' : '/path/to/voice-sample.wav',
+      'aria-label': 'Voice sample file path', autocomplete: 'off', spellcheck: false, maxLength: 1000,
       on: {
         input: (e) => { pocketSampleDraft = e.target.value; },
         keydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); usePocketSamplePath(pathInput.value); } },
@@ -847,17 +853,19 @@
       mode === 'local' ? el('div', { className: 'setting' },
         el('span', {}, 'Voice sample', el('small', { className: p.ok === false ? 'bad' : '',
           textContent: sample
-            ? `${sample.name || 'sample'} · ${sample.durationSec || '?'} s${p.downloading ? ' · downloading model…' : ''}`
-            : (p.message || 'No sample yet (1–30 s clean 16-bit WAV)') })),
+            ? `${sample.name || 'sample'} · ${sample.durationSec || '?'} s${p.downloading ? ' · Downloading voice model (~200 MB)…' : ' · Ready'}`
+            : (p.message || 'No sample yet (1–30 s WAV, MP3, M4A, OGG, FLAC)') })),
         el('span', { className: 'row-btns' },
           link('Choose…', choosePocketSample, { k: 'pocketsample', aria: 'Choose a voice sample' }),
+          sample && !p.downloading ? link('Test voice', () => act('pockettest'), { k: 'pockettest', aria: 'Test my cloned voice' }) : null,
           sample ? armed('Remove', 'Confirm', 'pocketsample_remove', 'pocketsample_remove', 'Remove the voice sample') : null)) : null,
       mode === 'local' ? el('div', { className: 'keyform' },
         el('span', { className: 'px field' }, pathInput),
         el('button', { className: 'px btn mini', type: 'button', textContent: 'Use', 'data-k': 'pocketsample-path',
           on: { click: () => usePocketSamplePath(pathInput.value) } })) : null,
-      mode === 'local' && !sample ? el('p', { className: 'why wrap', textContent: 'Use a clean 1–30 second WAV. The sample never leaves this computer.' }) : null,
-      mode === 'local' && sample ? el('p', { className: 'why wrap', textContent: 'The model downloads once on first use. After that, speech is generated on this computer.' }) : null,
+      mode === 'local' && !sample ? el('p', { className: 'why wrap', textContent: 'Use a clean 1–30 second clip (WAV, MP3, M4A, OGG, or FLAC). Anything else is converted automatically and never leaves this computer.' }) : null,
+      mode === 'local' && sample && p.downloading ? el('p', { className: 'why wrap', role: 'status', textContent: 'Downloading the offline Pocket TTS model once (~200 MB). Cloning starts automatically as soon as it finishes.' }) : null,
+      mode === 'local' && sample && !p.downloading ? el('p', { className: 'why wrap', textContent: 'Cloned locally on this computer. Press Test voice to preview it.' }) : null,
       mode === 'cloud' ? el('div', { className: 'reveal', 'data-anim': 'pocket-voice' },
         el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
         el('span', { className: 'px field select' },
@@ -890,7 +898,7 @@
           el('span', {}, 'Live voice', el('small', { textContent: 'The voice I speak in during Gemini Live calls.' })),
           el('span', { className: 'px field select' },
             el('select', { 'aria-label': 'Gemini Live voice', 'data-k': 'livevoice', on: { change: (e) => act(`livevoice:${e.target.value}`) } },
-              (state.geminiVoices || []).map((v) => el('option', { value: v.id, selected: v.id === (state.liveVoice || state.geminiVoice), textContent: v.name }))))) : null,
+              (state.geminiVoices || []).map((v) => el('option', { value: v.id, selected: v.id === (state.liveVoice || state.geminiVoice), textContent: v.name || `${v.id} · ${v.style}` }))))) : null,
         state.voiceMode === 'live' && !state.geminiKey ? el('div', {},
           el('p', { className: 'note bad', textContent: 'Gemini Live requires a Gemini API key. Save one below:' }),
           keyForm('gemini-live', 'Gemini', (key) => send({ type: 'panel_geminikey', key }))) : null),
@@ -1547,7 +1555,7 @@
       if (id.startsWith('size:')) { s.size = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('tts:')) { s.tts = id.slice(4); s.studio = s.tts === 'voicestudio' ? STUDIO[q.get('studio')] ?? STUDIO.on : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('pocketmode:')) { s.pocket.mode = id.slice(11); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
-      if (id.startsWith('pocketvoice:')) { s.pocket.voice = id.slice(11); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('pocketvoice:')) { s.pocket.voice = id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('pocketlang:')) { s.pocket.language = id.slice(11); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('studiovoice:') && s.studio) { s.studio.voice = id.slice(12) === 'default' ? null : id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'secondbrainclear') { s.secondBrain = { saved: null, using: null, missing: false, found: [] }; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }

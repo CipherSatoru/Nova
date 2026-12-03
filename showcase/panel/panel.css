@@ -69,7 +69,9 @@ html, body { height: 100%; background: transparent; }
 }
 
 /* ---------- header: who, and what it's doing right now ---------- */
-.head { display: flex; align-items: center; gap: 8px; padding: 6px var(--gut) 6px 4px; }
+.head { display: flex; align-items: center; gap: 8px; padding: 6px var(--gut) 6px 4px; cursor: grab; user-select: none; -webkit-user-select: none; }
+.head:active { cursor: grabbing; }
+.head button, .head a { cursor: pointer; }
 .head-text { min-width: 0; flex: 1; display: grid; }
 /* Nova stands on a small LED pad, like the setup guide's. */
 .avatar { flex: none; width: 100px; height: 74px; margin-inline-end: -10px; background: radial-gradient(closest-side, rgba(120, 255, 226, 0.10), transparent) 50% 92% / 70% 22% no-repeat; }
@@ -92,8 +94,10 @@ html, body { height: 100%; background: transparent; }
 #head-update { flex: none; margin-inline-start: 2px; }
 #head-update[hidden] { display: none; }
 .by { margin: 2px 0 0; font-size: var(--t-small); line-height: 1.35; color: var(--ink-3); }
-/* Quit, top right: asks first (the .arm Confirm, like Forget). */
-.head-quit { flex: none; margin-inline-start: auto; font-size: var(--t-small); }
+/* Window controls & Quit in header top-right: Minimize, Close (hide panel), Quit Nova. */
+.head-actions { flex: none; margin-inline-start: auto; display: flex; align-items: center; gap: 6px; }
+.head-quit { flex: none; font-size: var(--t-small); }
+.head .btn.win-btn { padding: 3px 7px; min-width: 24px; min-height: 22px; font-family: var(--mono); font-weight: 700; font-size: var(--t-small); line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
 
 /* ---------- look tiles: each look, live ---------- */
 .looks { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
@@ -266,12 +270,12 @@ html, body { height: 100%; background: transparent; }
 
 /* ---------- settings ---------- */
 .setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 32px; }
-/* A dropdown shrinks before its label does: OpenRouter's long model names squashed the labels to a letter (#124). */
-.setting:has(> .field.select) { grid-template-columns: minmax(min(9em, 45%), 1fr) auto; }
-.setting > .field.select { min-width: 0; }
+/* Keep dropdowns readable (Gemini Live voices, AI models) while wrapping descriptions instead of collapsing the select. */
+.setting:has(> .field.select) { grid-template-columns: minmax(min(8.5em, 44%), 1fr) minmax(175px, 48%); }
+.setting > .field.select { min-width: 175px; max-width: 100%; }
 .setting > .field.select select { width: 100%; text-overflow: ellipsis; }
 .setting > span { min-width: 0; font-size: var(--t-body); line-height: 1.35; color: var(--ink); }
-.setting > span small { display: block; font-size: var(--t-small); line-height: 1.35; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.setting > span small { display: block; font-size: var(--t-small); line-height: 1.35; color: var(--ink-3); white-space: normal; overflow-wrap: break-word; }
 .setting .link { white-space: nowrap; }
 .picks { display: flex; flex-wrap: wrap; gap: 6px; }
 .picks .chord { padding: 4px; }

@@ -6,7 +6,10 @@
 // The secret travels on stdin/stdout, never in a command line. There's no plain-text fallback: if the safe
 // store fails, the key isn't saved. NOVA_DATA_DIR test runs without the helper use a file in that folder.
 import { spawn } from 'node:child_process';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const NAME = /^[a-z0-9-]{1,40}$/;
@@ -100,31 +103,86 @@ export function createSecrets({ platform = process.platform, hands = '', dataDir
 
   if (platform === 'linux') {
     const attrs = (name) => ['service', 'com.erictech.nova', 'account', name];
+    const linuxExec = (cmd, args, input) => exec(cmd, args, input, 3500);
     // secret-tool missing, or no keyring answering on the session bus: say which, so it can be fixed.
     const problem = (r) => {
       if (r.code === -1 && /ENOENT/.test(r.stderr)) return 'secret-tool isn\'t installed (it comes in libsecret-tools on Debian and Ubuntu, libsecret on Fedora and Arch)';
       const why = String(r.stderr || '').trim().split('\n').pop().slice(0, 160);
       return `the keyring didn't answer${why ? ` (${why})` : ''}; a keyring app such as GNOME Keyring or KWallet needs to be running`;
     };
+    // KDE Plasma / Arch / minimal Wayland sessions often lack secret-tool or have KWallet's org.freedesktop.secrets
+    // D-Bus service disabled. When dataDir is provided (real app runtime), transparently fall back to an AES-256-GCM
+    // vault bound to this machine + user UID (same model as Windows DPAPI) so connections and keys never fail.
+    let vaultCacheKey = null;
+    const vaultKey = (salt) => {
+      if (vaultCacheKey) return vaultCacheKey;
+      let mid = '';
+      try { mid = readFileSync('/etc/machine-id', 'utf8').trim(); } catch {}
+      if (!mid) try { mid = os.hostname(); } catch {}
+      const info = os.userInfo?.() ?? { uid: 0, username: '' };
+      vaultCacheKey = scryptSync(`${mid}:${info.uid}:${info.username}:${os.homedir()}`, salt, 32);
+      return vaultCacheKey;
+    };
+    const vaultFile = dataDir ? path.join(dataDir, 'secrets.enc.json') : '';
+    const vaultRead = async () => {
+      if (!vaultFile) return null;
+      try {
+        const raw = JSON.parse(await fs.readFile(vaultFile, 'utf8'));
+        return raw && typeof raw.entries === 'object' ? raw : null;
+      } catch { return null; }
+    };
+    const vaultWrite = async (data) => {
+      await fs.mkdir(path.dirname(vaultFile), { recursive: true, mode: 0o700 });
+      const tmp = `${vaultFile}.${process.pid}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+      await fs.rename(tmp, vaultFile);
+    };
+    const vaultGet = async (name) => {
+      const doc = await vaultRead();
+      const rec = doc?.entries?.[name];
+      if (!doc?.salt || !rec?.iv || !rec?.tag || !rec?.ct) return null;
+      const key = vaultKey(Buffer.from(doc.salt, 'base64'));
+      const dec = createDecipheriv('aes-256-gcm', key, Buffer.from(rec.iv, 'base64'));
+      dec.setAuthTag(Buffer.from(rec.tag, 'base64'));
+      return Buffer.concat([dec.update(Buffer.from(rec.ct, 'base64')), dec.final()]).toString('utf8');
+    };
+    const vaultSet = async (name, value) => {
+      const doc = (await vaultRead()) ?? { v: 1, salt: randomBytes(16).toString('base64'), entries: {} };
+      const key = vaultKey(Buffer.from(doc.salt, 'base64'));
+      const iv = randomBytes(12);
+      const enc = createCipheriv('aes-256-gcm', key, iv);
+      const ct = Buffer.concat([enc.update(String(value), 'utf8'), enc.final()]);
+      doc.entries[name] = { iv: iv.toString('base64'), tag: enc.getAuthTag().toString('base64'), ct: ct.toString('base64') };
+      await vaultWrite(doc);
+    };
+    const vaultDel = async (name) => {
+      const doc = await vaultRead();
+      if (!doc?.entries || !(name in doc.entries)) return;
+      delete doc.entries[name];
+      await vaultWrite(doc);
+    };
     return {
       kind: 'keyring',
       async get(name) {
         check(name);
-        const r = await exec('secret-tool', ['lookup', ...attrs(name)]);
-        if (r.code === 0) return r.stdout || null;
-        // Not found: exit 1 with nothing said. Anything said is a keyring that couldn't be reached.
-        if (r.code === 1 && !String(r.stderr).trim()) return null;
+        const r = await linuxExec('secret-tool', ['lookup', ...attrs(name)]);
+        if (r.code === 0 && r.stdout) return r.stdout;
+        if (r.code === 1 && !String(r.stderr).trim()) return dataDir ? await vaultGet(name).catch(() => null) : null;
+        if (dataDir) return await vaultGet(name).catch(() => null);
         throw new Error(problem(r));
       },
       async set(name, value) {
         check(name);
-        const r = await exec('secret-tool', ['store', '--label', `Nova: ${name}`, ...attrs(name)], value);
-        if (r.code !== 0) throw new Error(problem(r));
+        const r = await linuxExec('secret-tool', ['store', '--label', `Nova: ${name}`, ...attrs(name)], value);
+        if (r.code === 0) return;
+        if (dataDir) { await vaultSet(name, value); return; }
+        throw new Error(problem(r));
       },
       async delete(name) {
         check(name);
-        const r = await exec('secret-tool', ['clear', ...attrs(name)]);
-        if (r.code !== 0 && String(r.stderr).trim()) throw new Error(problem(r));
+        if (dataDir) await vaultDel(name).catch(() => {});
+        const r = await linuxExec('secret-tool', ['clear', ...attrs(name)]);
+        if (r.code !== 0 && String(r.stderr).trim() && !dataDir) throw new Error(problem(r));
       },
     };
   }

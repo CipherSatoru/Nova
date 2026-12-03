@@ -22,14 +22,22 @@ fn find_node() -> Option<PathBuf> {
 }
 
 fn sidecar_script(app: &AppHandle) -> Option<PathBuf> {
-    let bundled = app.path().resource_dir().map(|d| d.join("sidecar").join("sidekick.mjs"));
-    match bundled {
-        Ok(p) if p.is_file() => Some(p),
-        #[cfg(debug_assertions)]
-        _ => Some(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../sidecar/sidekick.mjs"))),
-        #[cfg(not(debug_assertions))]
-        _ => None,
+    if let Ok(p) = app.path().resource_dir().map(|d| d.join("sidecar").join("sidekick.mjs")) {
+        if p.is_file() {
+            return Some(p);
+        }
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(p) = exe.parent().map(|d| d.join("sidecar").join("sidekick.mjs")).filter(|p| p.is_file()) {
+            return Some(p);
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        return Some(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../sidecar/sidekick.mjs")));
+    }
+    #[cfg(not(debug_assertions))]
+    None
 }
 
 // Set once the app is quitting: the sidecar then exits on purpose and must not be restarted.
