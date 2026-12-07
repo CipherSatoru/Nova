@@ -12,14 +12,18 @@ import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWri
 import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
-import { addCommitment, forgetFact, getCommitment, parseDue, parseRepeat, repeatLabel, updateCommitment } from './store.mjs';
+import { addCommitment, addFact, forgetFact, getCommitment, parseDue, parseRepeat, repeatLabel, searchMemory, updateCommitment, updateFact } from './store.mjs';
 import { snoozeTarget, snoozeUntil } from './snooze.mjs';
 import { addJob, getJob, jobsText, removeJob, updateJob } from './jobs.mjs';
 import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkillFile, saveSkill, screenSkill, skillFiles } from './skills.mjs';
 
 /** Tools slow enough to want a spoken beat first ("One sec."). In a Live call they also don't block it: she says the
  *  beat and stays free (livebrain.mjs). */
-export const SLOW_TOOLS = new Set(['web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app', 'run_command', 'search_files', 'list_windows']);
+export const SLOW_TOOLS = new Set([
+  'web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app',
+  'run_command', 'search_files', 'find_files', 'list_windows', 'draw', 'write_file', 'edit_file',
+  'use_connection', 'connection_tools', 'add_connection', 'install_skill',
+]);
 
 const HOME = os.homedir();
 export const expand = (p) => path.resolve(String(p).replace(/^~(?=$|\/|\\)/, HOME));
@@ -126,11 +130,11 @@ export const launch = (cmd, args, timeout = 30_000) => new Promise((res) => {
 
 /** Opens an app by name on Linux (gio launch, else gtk-launch). Errors say "Unable to find application" when
  *  there's no such app, as macOS's open does, so the caller words it the same way. */
-async function openLinuxApp(name) {
+async function openLinuxApp(name, target = '') {
   const app = findDesktopApp(await desktopApps(), name);
   if (!app) return { err: new Error('not found'), stdout: '', stderr: `Unable to find application named "${name}"` };
-  let r = await launch('gio', ['launch', app.file]);
-  if (r.err?.code === 'ENOENT') r = await launch('gtk-launch', [app.id]);
+  let r = await launch('gio', target ? ['launch', app.file, target] : ['launch', app.file]);
+  if (r.err?.code === 'ENOENT') r = await launch('gtk-launch', target ? [app.id, target] : [app.id]);
   if (r.err?.code === 'ENOENT') return { err: r.err, stdout: '', stderr: `Found ${app.entry.Name}, but this computer has neither gio nor gtk-launch to start it.` };
   return { ...r, app };
 }
@@ -196,7 +200,7 @@ export function typedAddress(target, steps) {
   const i = steps.findIndex((s) => s.do === 'type');
   if (i < 0 || !ADDRESS.test(String(steps[i].text ?? '').trim()) || /\.app$/i.test(steps[i].text)) return null;
   const bar = /address|search field|smart search|url|location|new tab|omnibox/i;
-  const before = steps.slice(0, i).every((s) => (s.do === 'key' && /^(cmd|command)\+(l|t)$/i.test(String(s.key).replace(/\s/g, ''))) || (s.do === 'click_text' && bar.test(s.text ?? '')));
+  const before = steps.slice(0, i).every((s) => (s.do === 'key' && /^(cmd|command|ctrl|control)\+(l|t)$/i.test(String(s.key).replace(/\s/g, ''))) || (s.do === 'click_text' && bar.test(s.text ?? '')));
   const ret = steps[i + 1]?.do === 'key' && /^(return|enter)$/i.test(String(steps[i + 1].key).trim());
   const after = steps.slice(i + 2).every((s) => s.do === 'wait');
   return before && ret && after ? String(steps[i].text).trim() : null;
@@ -980,9 +984,25 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     {
-      name: 'read_file', description: 'Read a text file. Paths may start with ~. Files with passwords or keys (.ssh, .env, auth.json, keychains) are off limits.',
-      parameters: z.object({ path: z.string() }),
-      execute: async ({ path: p }) => clip(await fs.readFile(allowed(checkRead(at(p), HOME)), 'utf8'), 60_000),
+      name: 'read_file', description: 'Read a text file. Optionally specify start_line and end_line (1-indexed) to inspect a slice of a large file with line numbers. Paths may start with ~. Files with passwords or keys (.ssh, .env, auth.json, keychains) are off limits.',
+      parameters: z.object({
+        path: z.string(),
+        start_line: z.number().int().min(1).optional(),
+        end_line: z.number().int().min(1).optional(),
+        line_numbers: z.boolean().optional(),
+      }),
+      execute: async ({ path: p, start_line: startLine, end_line: endLine, line_numbers: lineNumbers }) => {
+        const raw = await fs.readFile(allowed(checkRead(at(p), HOME)), 'utf8');
+        if (startLine != null || endLine != null || lineNumbers) {
+          const lines = raw.split(/\r?\n/);
+          const from = Math.max(1, startLine ?? 1);
+          const to = Math.min(lines.length, endLine ?? lines.length);
+          const body = lines.slice(from - 1, to).map((l, i) => `${from + i}: ${l}`).join('\n');
+          const more = to < lines.length ? `\n…(${lines.length - to} more lines; total ${lines.length})` : '';
+          return clip(body + more, 60_000);
+        }
+        return clip(raw, 60_000);
+      },
     },
     {
       name: 'list_files', description: 'List the files and folders in a directory.',
@@ -993,18 +1013,102 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     {
-      name: 'search_files', description: `Search file contents under a specific folder for a text pattern (regex). Not your whole home folder: that trips macOS privacy prompts. To find files by name anywhere, use run_command with ${process.platform === 'darwin' ? 'mdfind' : LINUX ? 'find or locate' : 'dir /s'}.`,
-      parameters: z.object({ pattern: z.string(), dir: z.string() }),
-      execute: async ({ pattern, dir }) => {
-        const d = allowed(checkRead(at(dir), HOME, { recursive: true }));
-        // -e and -- keep a pattern like "--pre=cmd" from being read as an option (rg --pre runs programs).
-        let r = await run('rg', ['-n', '--max-count', '5', '--max-columns', '200', '-e', pattern, '--', d]);
-        if (r.err?.code === 'ENOENT') r = await run('grep', ['-rnI', '-m', '5', '-E', '-e', pattern, '--', d]);
-        return clip(r.stdout || 'No matches.', 12_000);
+      name: 'find_files', description: 'Recursively find files under a folder (skips .git, node_modules, target, dist, __pycache__). Optional pattern matches relative path or filename (glob * or substring, case-insensitive).',
+      parameters: z.object({
+        dir: z.string(),
+        pattern: z.string().optional(),
+        max_depth: z.number().int().min(1).max(12).optional(),
+        max_results: z.number().int().min(1).max(500).optional(),
+      }),
+      execute: async ({ dir, pattern = '', max_depth: maxDepth = 6, max_results: maxResults = 200 }) => {
+        const root = allowed(checkRead(at(dir), HOME, { recursive: true }));
+        const SKIP = new Set(['.git', 'node_modules', 'target', 'dist', 'build', '__pycache__', '.venv', 'venv', '.next', '.cache']);
+        const re = pattern.trim()
+          ? new RegExp(pattern.trim().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.'), 'i')
+          : null;
+        const found = [];
+        const walk = async (cur, relBase, depth) => {
+          if (depth > maxDepth || found.length >= maxResults) return;
+          let ents;
+          try { ents = await fs.readdir(cur, { withFileTypes: true }); } catch { return; }
+          for (const e of ents) {
+            if (found.length >= maxResults) break;
+            if (e.isDirectory() && SKIP.has(e.name)) continue;
+            const relPath = relBase ? `${relBase}/${e.name}` : e.name;
+            if (e.isDirectory()) {
+              await walk(path.join(cur, e.name), relPath, depth + 1);
+            } else if (!re || re.test(relPath) || re.test(e.name)) {
+              found.push(relPath);
+            }
+          }
+        };
+        await walk(root, '', 0);
+        return found.length ? found.join('\n') + (found.length >= maxResults ? `\n…(capped at ${maxResults} results)` : '') : 'No files found.';
       },
     },
     {
-      name: 'write_file', description: 'Create or overwrite a text file with the given content (missing folders are made). Use this, not run_command, to create or change files: a new file needs no yes from the user; overwriting asks them. Several new files: one write_file call each, all in the same turn (a shell loop that makes files has to ask).',
+      name: 'search_files', description: `Search file contents under a specific folder for a text pattern (regex). Optional glob filters files (e.g. "*.ts") and context shows surrounding lines.`,
+      parameters: z.object({
+        pattern: z.string(),
+        dir: z.string(),
+        glob: z.string().optional(),
+        context: z.number().int().min(0).max(5).optional(),
+      }),
+      execute: async ({ pattern, dir, glob, context }) => {
+        const d = allowed(checkRead(at(dir), HOME, { recursive: true }));
+        // -e and -- keep a pattern like "--pre=cmd" from being read as an option (rg --pre runs programs).
+        const rgArgs = ['-n', '--max-count', '25', '--max-columns', '260'];
+        if (glob && !/[;&|`$<>\n\r]/.test(glob)) rgArgs.push('-g', glob);
+        if (context) rgArgs.push('-C', String(context));
+        rgArgs.push('-e', pattern, '--', d);
+        let r = await run('rg', rgArgs);
+        if (r.err?.code === 'ENOENT') {
+          const gArgs = ['-rnI', '-m', '25', '-E', ...(context ? [`-C${context}`] : []), '-e', pattern, '--', d];
+          r = await run('grep', gArgs);
+        }
+        return clip(r.stdout || 'No matches.', 24_000);
+      },
+    },
+    {
+      name: 'edit_file', description: 'Make surgical exact search-and-replace edits in an existing text file without rewriting the whole file. Pass either (old_string + new_string) or edits: [{old_string, new_string}]. Prefer this over write_file whenever modifying existing code or documents.',
+      parameters: z.object({
+        path: z.string(),
+        old_string: z.string().optional(),
+        new_string: z.string().optional(),
+        replace_all: z.boolean().optional(),
+        edits: z.array(z.object({ old_string: z.string(), new_string: z.string(), replace_all: z.boolean().optional() })).min(1).max(30).optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ path: p, old_string: oldStr, new_string: newStr, replace_all: replaceAll = false, edits }, ctx) => {
+        if (!allowActions()) throw new Error(actionsOff);
+        p = at(p);
+        const f = allowed(checkRead(p, HOME));
+        const v = checkWrite(p, HOME, { exists: true, own, readOnly: readOnly() });
+        allowed(v);
+        const list = Array.isArray(edits) && edits.length
+          ? edits
+          : (oldStr !== undefined && newStr !== undefined ? [{ old_string: oldStr, new_string: newStr, replace_all: replaceAll }] : null);
+        if (!list) throw new Error('Provide old_string and new_string, or an edits array.');
+        let content = await fs.readFile(f, 'utf8');
+        let next = content, applied = 0;
+        for (const [idx, e] of list.entries()) {
+          if (!e.old_string) throw new Error(`Edit #${idx + 1}: old_string cannot be empty.`);
+          const parts = next.split(e.old_string);
+          if (parts.length < 2) throw new Error(`Edit #${idx + 1}: old_string not found in ${f}. Read the file first and match exact text and whitespace.`);
+          if (parts.length > 2 && !e.replace_all) throw new Error(`Edit #${idx + 1}: old_string matched ${parts.length - 1} times in ${f}; include more surrounding context or set replace_all: true.`);
+          next = e.replace_all ? parts.join(e.new_string) : parts[0] + e.new_string + parts.slice(1).join(e.old_string);
+          applied += e.replace_all ? parts.length - 1 : 1;
+        }
+        if (v.level === ASK && !(await confirm(`Edit ${path.basename(f)} (${applied} change${applied === 1 ? '' : 's'})?`, ctx))) {
+          throw new Error(`${userName} said no, so I didn't edit ${p}.`);
+        }
+        await fs.writeFile(f, next);
+        const delta = next.split(/\r?\n/).length - content.split(/\r?\n/).length;
+        return `Edited ${f}: applied ${applied} replacement${applied === 1 ? '' : 's'} (${delta >= 0 ? `+${delta}` : delta} lines).`;
+      },
+    },
+    {
+      name: 'write_file', description: 'Create a new text file (or completely overwrite an existing one; missing folders are made). Prefer edit_file for modifying existing files. Several new files: one write_file call each, all in the same turn.',
       parameters: z.object({ path: z.string(), content: z.string() }), executionMode: 'sequential',
       execute: async ({ path: p, content }, ctx) => {
         if (!allowActions()) throw new Error(actionsOff);
@@ -1019,19 +1123,25 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     {
-      name: 'run_command', description: `Run a shell command in ${where} (in the user's second brain instead, when one is set) and return its output. Use it for what the other tools can't do (counting, sorting, wc, mdfind, git, moving or copying); to open a file, folder, app or link use the open tool, which needs no yes. Prefer write_file for creating or editing files (several files: one write_file call each, in the same turn); never edit with sed -i or tee, and never make files in a shell loop (for/while), which always needs a yes. A > redirect into a new file is fine; overwriting an existing file, and commands that change things, make the user confirm first, which is slow.`,
-      parameters: z.object({ command: z.string() }), executionMode: 'sequential', timeoutMs: 190_000, // up to 2 min to answer, then the 60 s run
-      execute: async ({ command }, ctx) => {
+      name: 'run_command', description: `Run a shell command in ${where} (or an optional cwd directory) and return its output. Use it for builds, tests, git, package managers, scripts, and CLI utilities; prefer edit_file/write_file for editing files and open for launching apps/links.`,
+      parameters: z.object({
+        command: z.string(),
+        cwd: z.string().optional(),
+        timeout_sec: z.number().int().min(5).max(300).optional(),
+      }),
+      executionMode: 'sequential', timeoutMs: 360_000,
+      execute: async ({ command, cwd: reqCwd, timeout_sec: timeoutSec }, ctx) => {
         if (!allowActions()) throw new Error(actionsOff);
-        const cwd = fileDir() || workdir;
+        const cwd = reqCwd ? allowed(checkRead(at(reqCwd), HOME)) : (fileDir() || workdir);
         const v = classifyCommand(command, HOME, { exists: existsSync, cwd, own, readOnly: readOnly() });
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason} Don't try to get around this; tell ${userName} what you wanted to do instead.`);
         if (v.level === ASK && !(await confirm(`Run \`${command.length > 70 ? command.slice(0, 67) + '…' : command}\`?${v.reason ? ' ' + v.reason : ''}`, ctx))) {
           throw new Error(`${userName} said no, so the command didn't run.`);
         }
         const [sh, shArgs, shOpts] = shellFor(command);
-        const r = await run(sh, shArgs, { ...shOpts, cwd, env: { ...process.env, ...GIT_SAFE } });
-        const out = clip((r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : '')).trim() || '(no output)', 12_000);
+        const timeout = Math.min(300_000, Math.max(5_000, (timeoutSec ?? 120) * 1000));
+        const r = await run(sh, shArgs, { ...shOpts, cwd, timeout, env: { ...process.env, ...GIT_SAFE } });
+        const out = clip((r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : '')).trim() || '(no output)', 24_000);
         if (r.err && r.err.code !== 0) throw new Error(`Exit ${r.err.code ?? r.err.signal}\n${out}`);
         return out;
       },
@@ -1060,42 +1170,57 @@ A drawing stays until the user clears it or the window changes; your next drawin
         const inApp = app && ['darwin', 'win32'].includes(process.platform) && (isUrl || isPath) ? ['-a', String(app)] : [];
         if (process.platform === 'darwin') r = await run('open', isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', t]);
         else if (process.platform === 'win32') r = await winOpen(isPath ? expand(t) : t, app && (isUrl || isPath) ? String(app) : '');
-        // Linux: links and files go to xdg-open; a plain name is an app, found by its .desktop file.
-        else if (isUrl || isPath) r = await launch('xdg-open', [isPath ? expand(t) : t]);
+        else if (isUrl || isPath) r = app ? await openLinuxApp(String(app), isPath ? expand(t) : t) : await launch('xdg-open', [isPath ? expand(t) : t]);
         else r = await openLinuxApp(t);
         // Not installed: say so plainly, so the model doesn't go hunting for it with scripts (which need a yes each).
-        if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${inApp.length ? app : t}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; tell ${userName} and carry on with the rest.`);
+        if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${inApp.length || app ? app : t}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; tell ${userName} and carry on with the rest.`);
         if (r.err) throw new Error(r.stderr.trim() || `Couldn't open ${t}.`);
         if (lastShot) lastShot.used = true;
-        return `Opened ${t}${inApp.length ? ` in ${app}` : ''}.`;
+        return `Opened ${t}${inApp.length || (LINUX && app && (isUrl || isPath)) ? ` in ${app}` : ''}.`;
       },
     },
     {
       name: 'remember_commitment',
       description: `Save something ${userName} has committed to doing, or anything they ask to be reminded about, so you can remind them at the right moment. Use it whenever they say they will do something or say "remind me". kind: 'reminder' for a plain "remind me to X at/in …" (it clears itself once the nudge is given), 'commitment' (default) for something they say they'll do or finish ("I'll finish the slides by Friday"), which stays open until they say it's done. due: a relative time like "in 90s", "in 5m", "in 1h30m" or "in 2 days" (best for short timers), or a local time YYYY-MM-DDTHH:mm:ss, YYYY-MM-DDTHH:mm, or YYYY-MM-DD if only the day is known; omit if there's no time at all. Resolve words like "Thursday", "at 2" or "tonight" from the timestamp on their message. repeat: only when they ask for it again and again ("every morning", "every weekday at 9", "every 2 hours", "on Mondays and Thursdays"): one of daily, weekdays, weekends, weekly, monthly, yearly, "every N minutes|hours|days|weeks|months" (at least 5 minutes), or days like "mon,wed,fri". It needs due, set to the first time (e.g. tomorrow 09:00 for "every morning at 9"). A repeating 'reminder' moves to its next time each time it fires; a repeating 'commitment' (a habit they want held to, like the gym) moves on when they mark it done. One saved item covers the whole series: never save one per day.`,
-      parameters: z.object({ text: z.string().min(2).max(200), due: z.string().optional(), kind: z.enum(['reminder', 'commitment']).optional(), repeat: z.string().max(60).optional() }),
-      execute: async ({ text, due, kind, repeat }) => {
+      parameters: z.object({
+        text: z.string().min(2).max(200),
+        due: z.string().optional(),
+        kind: z.enum(['reminder', 'commitment']).optional(),
+        repeat: z.string().max(60).optional(),
+        notes: z.string().max(500).optional(),
+        priority: z.enum(['low', 'normal', 'high']).optional(),
+      }),
+      execute: async ({ text, due, kind, repeat, notes, priority }) => {
         const ms = parseDue(due);
-        if (ms === undefined) throw new Error(`Couldn't read the time "${due}". Use YYYY-MM-DDTHH:mm or YYYY-MM-DD.`);
+        if (ms === undefined) throw new Error(`Couldn't read the time "${due}". Use "in 10m", "tomorrow 9am", YYYY-MM-DDTHH:mm or YYYY-MM-DD.`);
         const r = repeat === undefined ? null : parseRepeat(repeat);
         if (r === undefined) throw new Error(`Couldn't read the repeat "${repeat}". Use daily, weekdays, weekly, monthly, "every 2 hours" (5 minutes or more) or days like "mon,wed,fri".`);
         if (r && !ms) throw new Error('A repeating reminder needs due: the first time it should go off.');
         // A plain reminder with no time has nothing to fire, so it's kept like a commitment.
-        const c = await addCommitment(text, ms, ms ? kind : 'commitment', r?.spec);
+        const c = await addCommitment(text, ms, ms ? kind : 'commitment', r?.spec, { notes, priority });
         onCommitments(c);
         return `Saved as ${c.id}${c.due ? `, due ${fmtWhen(c.due)}` : ''}${c.repeat ? `, repeating ${repeatLabel(c.repeat)}` : ''}. I'll remind them${c.due ? ' when it is due' : ''}.`;
       },
     },
     {
       name: 'update_commitment',
-      description: 'Mark a saved commitment done or dropped, or change its due time (same format as remember_commitment; use "none" to clear it) or its repeat (same format; "none" stops it repeating). Done on a repeating one ticks off this time and moves it to the next; dropped ends the whole series, so only drop one when they want it gone for good.',
-      parameters: z.object({ id: z.string(), status: z.enum(['open', 'done', 'dropped']).optional(), due: z.string().optional(), repeat: z.string().max(60).optional() }),
-      execute: async ({ id, status, due, repeat }) => {
+      description: 'Mark a saved commitment done or dropped, or change its text, notes, priority, kind, due time (use "none" to clear it) or repeat ("none" stops it repeating). Done on a repeating one ticks off this time and moves it to the next; dropped ends the whole series.',
+      parameters: z.object({
+        id: z.string(),
+        text: z.string().min(2).max(200).optional(),
+        kind: z.enum(['reminder', 'commitment']).optional(),
+        notes: z.string().max(500).optional(),
+        priority: z.enum(['low', 'normal', 'high']).optional(),
+        status: z.enum(['open', 'done', 'dropped']).optional(),
+        due: z.string().optional(),
+        repeat: z.string().max(60).optional(),
+      }),
+      execute: async ({ id, text, kind, notes, priority, status, due, repeat }) => {
         const ms = due === undefined ? undefined : due === 'none' ? null : parseDue(due);
         if (ms === undefined && due !== undefined) throw new Error(`Couldn't read the time "${due}".`);
         const r = repeat === undefined ? undefined : parseRepeat(repeat);
         if (r === undefined && repeat !== undefined) throw new Error(`Couldn't read the repeat "${repeat}".`);
-        const c = await updateCommitment(id, { status, dueMs: ms, repeat: repeat === undefined ? undefined : r?.spec ?? null });
+        const c = await updateCommitment(id, { text, kind, notes, priority, status, dueMs: ms, repeat: repeat === undefined ? undefined : r?.spec ?? null });
         if (!c) throw new Error(`No commitment with id ${id}. Call list_commitments to see the ids.`);
         onCommitments(c);
         if (c.advanced) return `Ticked off this time. ${c.id} repeats ${repeatLabel(c.repeat)}; next due ${fmtWhen(c.due)}.`;
@@ -1103,9 +1228,55 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     {
-      name: 'forget_fact', description: 'Delete a saved fact that is wrong or that the user asks you to forget. Ids are in the memory section of the <live-state> block.',
+      name: 'remember_fact',
+      description: `Save an important lasting detail about ${userName}, their projects, paths, tech stack, preferences, people, or workflows to long-term memory immediately. Never save passwords, API keys, or secrets.`,
+      parameters: z.object({
+        text: z.string().min(3).max(240),
+        category: z.enum(['profile', 'preference', 'project', 'person', 'workflow', 'system']).optional(),
+        pinned: z.boolean().optional(),
+      }),
+      execute: async ({ text, category, pinned }) => {
+        if (/\b(?:password|passcode|passphrase|api key|secret key|access token|bearer\s+[a-z0-9._-]{12,})\b/i.test(text)) {
+          throw new Error('Blocked: never store passwords, keys, or tokens in memory facts.');
+        }
+        const f = await addFact(text, { category, pinned });
+        onCommitments?.({ fact: f });
+        return `Remembered (${f.id}): ${f.text}`;
+      },
+    },
+    {
+      name: 'update_fact',
+      description: 'Update an existing saved memory fact by id (correct its text, category, or pin/unpin it).',
+      parameters: z.object({
+        id: z.string(),
+        text: z.string().min(3).max(240).optional(),
+        category: z.enum(['profile', 'preference', 'project', 'person', 'workflow', 'system']).optional(),
+        pinned: z.boolean().optional(),
+      }),
+      execute: async ({ id, text, category, pinned }) => {
+        const f = await updateFact(id, { text, category, pinned });
+        if (!f) throw new Error(`No fact with id ${id}.`);
+        onCommitments?.({ fact: f });
+        return `Updated (${f.id}): ${f.text}`;
+      },
+    },
+    {
+      name: 'search_memory',
+      description: 'Search across ALL long-term facts, open and past reminders/commitments, and recent conversation history for a keyword or topic.',
+      parameters: z.object({ query: z.string().max(120).optional() }),
+      execute: async ({ query = '' }) => {
+        const res = searchMemory(query, { limit: 20 });
+        const parts = [];
+        if (res.facts.length) parts.push('Facts:\n' + res.facts.map((f) => `- ${f.id}${f.pinned ? ' [pinned]' : ''}${f.category ? ` [${f.category}]` : ''}: ${f.text}`).join('\n'));
+        if (res.commitments.length) parts.push('Reminders & Commitments:\n' + res.commitments.map((c) => `- ${c.id} [${c.status}${c.priority ? `, ${c.priority}` : ''}] ${c.text}${c.due ? ` (due ${fmtWhen(c.due)})` : ''}${c.notes ? ` — ${c.notes}` : ''}`).join('\n'));
+        if (res.snippets.length) parts.push('Recent conversations:\n' + res.snippets.map((s) => `- (${s.session}) ${s.role}: ${s.text}`).join('\n'));
+        return parts.length ? parts.join('\n\n') : `Nothing in memory matched "${query}".`;
+      },
+    },
+    {
+      name: 'forget_fact', description: 'Delete a saved fact that is wrong or that the user asks you to forget. Ids are in the memory section of the <live-state> block or from search_memory.',
       parameters: z.object({ id: z.string() }),
-      execute: async ({ id }) => { const f = await forgetFact(id); if (!f) throw new Error(`No fact with id ${id}.`); return `Forgot: ${f.text}`; },
+      execute: async ({ id }) => { const f = await forgetFact(id); if (!f) throw new Error(`No fact with id ${id}.`); onCommitments({ fact: f }); return `Forgot: ${f.text}`; },
     },
     {
       // The step trail on screen. Free to call: always alongside other tool calls, never in a turn of its own.

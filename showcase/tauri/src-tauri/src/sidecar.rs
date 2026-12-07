@@ -86,7 +86,10 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
     #[cfg(windows)]
     cmd.env("NOVA_EXE", std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
     #[cfg(target_os = "linux")]
-    cmd.env("NOVA_SESSION", crate::linux::session().name()).env("NOVA_LAUNCH", crate::linux::launch_command());
+    cmd.env("NOVA_SESSION", crate::linux::session().name())
+        .env("NOVA_LAUNCH", crate::linux::launch_command())
+        .env("NOVA_LIVE_FRAME", crate::linux::live_frame_path())
+        .env("NOVA_PORTAL_SOCK", crate::linux::portal_sock_path());
     if let Some(dir) = script.parent() {
         cmd.current_dir(dir);
     }

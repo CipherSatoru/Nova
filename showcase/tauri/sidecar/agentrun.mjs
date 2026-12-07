@@ -6,10 +6,13 @@
 //      {t:'creds', id} {t:'finish', result} {t:'end', ok, error?}
 import { Agent } from '@kenkaiiii/gg-agent';
 import { pointScale, registerRuntimeModels } from '@kenkaiiii/gg-core';
+import fs from 'node:fs';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { ClaudeCodeAgent } from './claudecode.mjs';
 import { CodexAgent } from './codex.mjs';
+import { createHermesAgent } from './hermes.mjs';
 import { agentEvents } from './agentstream.mjs';
 import { createTools } from './tools.mjs';
 import { guardTools } from './loopguard.mjs';
@@ -22,6 +25,14 @@ registerCustomProviders();
 console.log = console.info = (...a) => console.error(...a);
 const send = (m, done) => { try { if (process.connected) process.send(m, done); else done?.(); } catch { done?.(); } };
 process.on('disconnect', () => process.exit(0));
+process.on('unhandledRejection', (err) => {
+  console.error('[agentrun] unhandledRejection:', err?.stack ?? err);
+  end(false, String(err?.message ?? err ?? 'Unhandled error').slice(0, 200));
+});
+process.on('uncaughtException', (err) => {
+  console.error('[agentrun] uncaughtException:', err?.stack ?? err);
+  end(false, String(err?.message ?? err ?? 'Uncaught error').slice(0, 200));
+});
 
 let seq = 0;
 const waiting = new Map();
@@ -51,7 +62,10 @@ process.on('message', (m) => {
   else if (m?.t === 'allow') allow = !!m.on;
 });
 
+let ended = false;
 function end(ok, error) {
+  if (ended) return;
+  ended = true;
   clearInterval(beat);
   send({ t: 'end', ok, ...(error ? { error } : {}) }, () => process.exit(0));
 }
@@ -88,7 +102,7 @@ async function run({ agent: a, model: md, content }) {
     },
   });
   const tools = [
-    ...guardTools(toolsFor(a.type, all)),
+    ...guardTools(toolsFor(a.type, all), { headless: a.type !== 'operator' }),
     {
       name: 'plan', description: 'Say what you are doing now, in one short line (under 60 characters). It shows on your row in the corner of their screen. Call it at the start of each new stage.',
       parameters: z.object({ now: z.string().min(1).max(120) }),
@@ -98,7 +112,15 @@ async function run({ agent: a, model: md, content }) {
       name: 'finish', description: `Report the result, once, when the work is done (or can't be done). outcome: one plain sentence under 90 characters. report: what you found or did, plain text under 1,200 characters, answer first${a.returns === 'answer' ? ' (required: it is passed on to them)' : ' (optional)'}. place: the folder, file or http(s) web address you worked on, if any. files: what they should open, paths from your folder (files/…), each with a few words on what it is. needs_you: under 70 characters, only if they must do something. Then stop.`,
       parameters: z.object({ outcome: z.string(), report: z.string().optional(), place: z.string().optional(), files: z.array(z.object({ path: z.string(), what: z.string().optional() })).max(20).optional(), needs_you: z.string().optional() }),
       execute: async (args) => {
-        const r = checkFinish(args, { dir: a.dir, deliverTo: a.deliverTo, returns: a.returns });
+        // Gracefully clamp slightly long summary strings so completed work is never discarded on formatting length.
+        const clamp = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+        const safeArgs = {
+          ...args,
+          outcome: clamp(args?.outcome, 89),
+          ...(args?.needs_you != null ? { needs_you: clamp(args.needs_you, 69) } : {}),
+          ...(args?.report != null ? { report: String(args.report).trim().slice(0, 1190) } : {}),
+        };
+        const r = checkFinish(safeArgs, { dir: a.dir, deliverTo: a.deliverTo, returns: a.returns });
         if (r.error) throw new Error(r.error);
         result = r.result;
         send({ t: 'finish', result });
@@ -108,20 +130,18 @@ async function run({ agent: a, model: md, content }) {
   ];
   if (md.modelInfo) registerRuntimeModels([md.modelInfo]);
   const ctl = new AbortController();
-  const budget = (md.budget ?? 100_000) * 3.6;
+  const budget = (md.budget ?? 150_000) * 4;
   const common = {
-    model: md.model, system: agentSystem(a.type, { dir: a.dir, userName: a.userName, deliverTo: a.deliverTo, returns: a.returns }), tools, maxTurns: a.maxTurns ?? 80,
+    model: md.model, system: agentSystem(a.type, { dir: a.dir, userName: a.userName, deliverTo: a.deliverTo, returns: a.returns }), tools, maxTurns: a.maxTurns ?? 120,
     thinking: md.thinking ?? undefined, signal: ctl.signal, priorMessages: [], transformContext: (msgs) => trimRun(msgs, budget),
   };
   const Fake = process.env.NOVA_FAKE_AGENT ? (await import(pathToFileURL(process.env.NOVA_FAKE_AGENT).href)).default : null;
   if (Fake) agent = new Fake({ ...common, provider: md.provider });
   else if (route === 'claude-code') agent = new ClaudeCodeAgent({ ...common, executable: md.cc.executable, env: md.cc.env, cwd: a.dir });
-  // Codex runs headless with our tools served to it over MCP (codex.mjs); md.codex is the CLI to run.
-  // Types that make or move files (the Builder, Writer, Tidier) may let Codex write in their folder while actions are
-  // allowed (checked again for every turn, so turning actions off mid-run reaches the next one); researchers and
-  // operators stay read-only.
   else if (route === 'codex') agent = new CodexAgent({ ...common, codex: md.codex, cwd: a.dir, write: () => allow && (a.type === 'maker' || a.type === 'organizer') });
-  else {
+  else if (md.provider === 'hermes' || route === 'hermes') {
+    agent = createHermesAgent({ system: common.system, cwd: a.dir, allowActions: () => allow, tools });
+  } else {
     agent = new Agent({
       ...common, provider: md.provider, maxTurnExtensions: 0, baseUrl: md.baseUrl, transportSessionId: a.id ? `nova-agent-${a.id}` : undefined,
       resolveCredentials: async () => {
@@ -132,23 +152,56 @@ async function run({ agent: a, model: md, content }) {
     });
   }
 
-  let lastTick = 0, outOfTurns = false;
+  let lastTick = 0, outOfTurns = false, inTool = 0, lastText = '';
   const tick = () => { const n = Date.now(); if (n - lastTick > 5000) { lastTick = n; send({ t: 'tick' }); } };
+  // Keep alive while a long-running shell/build/fetch tool is actively running so stuckMs doesn't kill active work.
+  const toolPulse = setInterval(() => { if (inTool > 0) send({ t: 'tick' }); }, 15_000);
   const once = async (input) => {
+    let cur = '';
     for await (const e of agentEvents(agent.prompt(input))) {
-      if (e.type === 'text_delta' || e.type === 'thinking_delta' || e.type === 'toolcall_delta') tick();
-      else if (e.type === 'tool_call_start') send({ t: 'tool', name: e.name });
-      else if (e.type === 'tool_call_end') tick();
+      if (e.type === 'text_delta') { cur += e.text ?? ''; tick(); }
+      else if (e.type === 'thinking_delta' || e.type === 'toolcall_delta') tick();
+      else if (e.type === 'tool_call_start') { inTool++; send({ t: 'tool', name: e.name }); }
+      else if (e.type === 'tool_call_end') { inTool = Math.max(0, inTool - 1); tick(); }
       else if (e.type === 'server_tool_call') send({ t: 'tool', name: 'web_search' });
-      else if (e.type === 'turn_end') { const u = e.usage ?? {}; send({ t: 'turn', usage: { in: (u.inputTokens ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0), out: u.outputTokens ?? 0 } }); }
+      else if (e.type === 'turn_end') {
+        if (cur.trim()) lastText = cur.trim();
+        cur = '';
+        const u = e.usage ?? {}; send({ t: 'turn', usage: { in: (u.inputTokens ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0), out: u.outputTokens ?? 0 } });
+      }
       else if (e.type === 'max_turns') outOfTurns = true;
       else if (e.type === 'error') throw e.error;
     }
+    if (cur.trim()) lastText = cur.trim();
   };
-  await once(content);
-  // Claude Code and Codex have no mid-run steering: what was said meanwhile is the next turn.
-  while (queued.length && !outOfTurns) await once(queued.splice(0).join('\n'));
-  if (!result && !outOfTurns) await once('(You stopped without calling finish. Call finish now with what you made. If you couldn\'t make it, finish with an outcome that says so in plain words.)');
+  try {
+    await once(content);
+    // Claude Code and Codex have no mid-run steering: what was said meanwhile is the next turn.
+    while (queued.length && !outOfTurns) await once(queued.splice(0).join('\n'));
+    if (!result && !outOfTurns) await once('(You stopped without calling finish. Call finish now with what you made. If you couldn\'t make it, finish with an outcome that says so in plain words.)');
+    // Fallback synthesis: if the agent produced real files or a substantive reply without calling finish, keep its work.
+    if (!result && !outOfTurns) {
+      const filesDir = path.join(a.dir, 'files');
+      let madeFiles = [];
+      try {
+        if (fs.existsSync(filesDir)) {
+          madeFiles = fs.readdirSync(filesDir).slice(0, 20).map((name) => ({ path: `files/${name}`, what: name }));
+        }
+      } catch {}
+      const cleanText = lastText.replace(/\s+/g, ' ').trim();
+      if (madeFiles.length || cleanText.length >= 20) {
+        const outcome = (cleanText.split(/(?<=[.!?])\s+/)[0] || `Completed ${a.title || 'task'}`).slice(0, 88);
+        const syn = checkFinish({
+          outcome,
+          report: cleanText ? cleanText.slice(0, 1180) : (a.returns === 'answer' ? outcome : undefined),
+          files: madeFiles,
+        }, { dir: a.dir, deliverTo: a.deliverTo, returns: a.returns });
+        if (syn.result) { result = syn.result; send({ t: 'finish', result }); }
+      }
+    }
+  } finally {
+    clearInterval(toolPulse);
+  }
   if (result) return end(true);
   end(false, outOfTurns ? `Used all its ${common.maxTurns} turns` : 'Ended without a result');
 }

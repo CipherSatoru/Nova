@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 // scrolled a page behind a modal 17 times; a real retry rarely needs more than two. Raise it if real retries get cut off.
 export const LOOP_LIMIT = 3;
 export const LOOP_MESSAGE = `nothing changed after ${LOOP_LIMIT} tries: stop, take_screenshot, look at what's actually on screen and try a different step (e.g. open the control first), or ask the user.`;
+export const HEADLESS_LOOP_MESSAGE = 'the exact same tool call returned the same result repeatedly: stop retrying the identical call, inspect the error or read the relevant file/output, and try a genuinely different approach.';
 
 // ponytail: with goals on, the same goal failing twice, or 3 failed act_in_app calls, ends act_in_app for the request.
 // Eric's Live call tried one goal (tick Public, then Save) 12 ways in one turn; raise these if real work gets cut off.
@@ -97,7 +98,8 @@ const harmless = (args) => Array.isArray(args?.steps) && args.steps.length > 0 &
  *  current request's number (a Classic message or a Live turn); the repeat count starts over with each new one.
  *  goals: also stop failing act_in_app by goal and count (GOAL_LIMIT, FAIL_LIMIT); off for the operator agent, whose
  *  whole job is one request. */
-export function guardTools(tools, { log = () => {}, request = () => 0, goals = false } = {}) {
+export function guardTools(tools, { log = () => {}, request = () => 0, goals = false, headless = false } = {}) {
+  const limit = headless ? 5 : LOOP_LIMIT;
   let last = null; // the latest call that ran in this request: { key, sig, same, req }
   let fails = { req: null, n: 0, by: new Map(), free: 0 }; // failed act_in_app calls this request, in all and by goal
   const lastSig = new Map(); // tool name → its latest result's digest
@@ -107,9 +109,9 @@ export function guardTools(tools, { log = () => {}, request = () => 0, goals = f
     t.execute = async function execute(args, ctx) {
       const key = actionKey(t.name, args), id = ctx?.toolCallId, t0 = Date.now(), req = request();
       if (last && last.req !== req) last = null;
-      if (last?.key === key && last.same >= LOOP_LIMIT && !LOOKS.has(t.name)) {
+      if (last?.key === key && last.same >= limit && !LOOKS.has(t.name)) {
         log('tool_outcome', { id, name: t.name, ok: false, reason: 'loop_guard', same: last.same });
-        throw new Error(LOOP_MESSAGE);
+        throw new Error(headless ? HEADLESS_LOOP_MESSAGE : LOOP_MESSAGE);
       }
       const goal = goals ? goalOf(t.name, args) : null;
       if (fails.req !== req) fails = { req, n: 0, by: new Map(), pixels: 0, free: 0 };

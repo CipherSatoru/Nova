@@ -22,7 +22,7 @@ export function progress(obj) {
 }
 
 export function textFold(s) {
-  return String(s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+  return String(s ?? '').normalize('NFKC').replace(/\u2026/g, '...').replace(/\ufffc/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 const RISKY_RE = /\b(delete|remove|erase|trash|uninstall|pay|purchase|buy\s+now|checkout|place\s+order|send|submit|post|publish|reply|sign\s*out|log\s*out|disconnect|terminate|format|wipe)\b/i;
@@ -77,10 +77,10 @@ export function appMatches(winApp, winExe, query) {
 // (avoiding libatspi SIGTRAP when no bus is running), enables toolkit accessibility on the fly when a session bus
 // exists, enumerates X11/Wayland/AT-SPI windows, reads controls, captures screenshots, and synthesizes input.
 const PY_HELPER = String.raw`
-import json, os, re, shutil, subprocess, sys, tempfile, time
+import glob, json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 def fold(s):
-    return re.sub(r"\s+", " ", str(s or "")).strip().lower()
+    return re.sub(r"\s+", " ", str(s or "").replace("\u2026", "...").replace("\ufffc", "")).strip().lower()
 
 NOVA_NAMES = {"nova", "nova-voice", "nova-node"}
 
@@ -510,16 +510,22 @@ def find_atspi_win(w):
         return None
 
 CONTROL_ROLES = {
-    "push button": "button", "button": "button", "toggle button": "button",
-    "link": "link", "Visited link": "link",
-    "text": "textbox", "entry": "textbox", "password text": "textbox", "search box": "searchbox", " document text": "textbox",
-    "combo box": "combobox", "menu item": "menuitem", "check menu item": "menuitem", "radio menu item": "menuitem",
-    "check box": "checkbox", "radio button": "radio", "page tab": "tab", "tab": "tab",
-    "slider": "slider", "spin button": "spinbutton", "list item": "listitem", "tree item": "treeitem",
+    "push button": "button", "push-button": "button", "button": "button",
+    "toggle button": "button", "toggle-button": "button",
+    "link": "link", "visited link": "link",
+    "text": "textbox", "entry": "textbox", "password text": "textbox", "password-text": "textbox",
+    "search box": "searchbox", "search-box": "searchbox", "document text": "textbox", "autocomplete": "textbox",
+    "combo box": "combobox", "combo-box": "combobox",
+    "menu item": "menuitem", "menu-item": "menuitem", "check menu item": "menuitem", "radio menu item": "menuitem",
+    "check box": "checkbox", "check-box": "checkbox", "radio button": "radio", "radio-button": "radio",
+    "page tab": "tab", "page-tab": "tab", "tab": "tab",
+    "slider": "slider", "spin button": "spinbutton", "spin-button": "spinbutton",
+    "list item": "listitem", "list-item": "listitem", "tree item": "treeitem", "tree-item": "treeitem",
     "switch": "switch", "menu": "menu",
 }
 
-TEXT_ROLES = {"label", "static", "heading", "paragraph", "section", "document web", "document frame", "table cell", "list item", "status bar"}
+TEXT_ROLES = {"label", "static", "heading", "paragraph", "section", "document web", "document frame", "table cell", "list item", "list-item", "status bar"}
+CONTAINER_ROLES = {"application", "frame", "dialog", "document web", "document frame", "scroll pane", "filler", "panel", "grouping", "page tab list", "layered pane", "viewport", "window"}
 
 def node_text(node):
     try:
@@ -527,12 +533,39 @@ def node_text(node):
         if ti:
             cnt = ti.get_character_count()
             if cnt > 0:
-                return (ti.get_text(0, min(cnt, 2000)) or "").strip()
+                return (ti.get_text(0, min(cnt, 2000)) or "").replace("\ufffc", "").strip()
     except Exception:
         pass
     return ""
 
-def walk_ui(w, max_controls=260):
+def child_label(node, max_children=6):
+    parts = []
+    try:
+        cnt = min(node.get_child_count(), max_children)
+        for i in range(cnt):
+            ch = node.get_child_at_index(i)
+            if not ch:
+                continue
+            t = (ch.get_name() or "").replace("\ufffc", "").strip() or node_text(ch)
+            if t:
+                parts.append(t)
+    except Exception:
+        pass
+    return " ".join(parts).strip()[:160]
+
+def node_has_click_action(node):
+    try:
+        act = node.get_action_iface()
+        if act and act.get_n_actions() > 0:
+            for i in range(min(act.get_n_actions(), 4)):
+                an = fold(act.get_action_name(i))
+                if an in ("click", "press", "activate", "jump", "open", "toggle"):
+                    return True
+    except Exception:
+        pass
+    return False
+
+def walk_ui(w, max_controls=260, max_depth=64, time_budget=1.4, extra_roots=None):
     Atspi = get_atspi()
     root = find_atspi_win(w)
     if not Atspi or not root:
@@ -543,30 +576,41 @@ def walk_ui(w, max_controls=260):
     on_texts = []
     off_texts = []
     visited = [0]
+    deadline = time.monotonic() + time_budget
 
     def visit(node, depth):
-        if not node or depth > 28 or visited[0] > 2800:
+        if not node or depth > max_depth or visited[0] > 6000:
+            return
+        if (visited[0] & 63) == 0 and time.monotonic() > deadline:
             return
         visited[0] += 1
         try:
             role_raw = (node.get_role_name() or "").strip().lower()
-            name = (node.get_name() or "").strip()
+            name = (node.get_name() or "").replace("\ufffc", "").strip()
             states = atspi_state_names(node, Atspi)
         except Exception:
             return
         if "defunct" in states:
             return
+        # Prune invisible/background subtrees (e.g. inactive browser tabs, hidden menus) for 5-10x faster walks.
+        showing = "showing" in states
+        visible = "visible" in states
+        if depth > 2 and not showing and not visible and role_raw not in ("document web", "document frame", "scroll pane"):
+            return
         b = atspi_bounds(node, Atspi)
         offscreen = True
         if b:
             cx, cy = b[0] + b[2] / 2.0, b[1] + b[3] / 2.0
-            offscreen = not (wx - 8 <= cx <= wx + ww + 8 and wy - 8 <= cy <= wy + wh + 8 and ("showing" in states or "visible" in states or b[2] > 0))
+            in_view = (wx - 8 <= cx <= wx + ww + 8 and wy - 8 <= cy <= wy + wh + 8)
+            offscreen = not (in_view and (showing or visible))
         mapped_role = CONTROL_ROLES.get(role_raw)
+        if not mapped_role and role_raw in ("section", "heading", "image", "panel", "table cell", "label") and showing and b and b[2] >= 8 and b[3] >= 8 and node_has_click_action(node):
+            mapped_role = "button"
         txt = ""
         if mapped_role or role_raw in TEXT_ROLES or name:
             txt = node_text(node)
         if mapped_role and len(controls) < max_controls and b and b[2] >= 4 and b[3] >= 4:
-            label = name or txt[:120]
+            label = name or txt[:120] or child_label(node)
             val = ""
             if mapped_role in ("textbox", "searchbox", "combobox", "spinbutton"):
                 val = txt if txt and txt != label else ""
@@ -593,10 +637,12 @@ def walk_ui(w, max_controls=260):
                 if len(bucket) < 180 and (not bucket or bucket[-1] != words):
                     bucket.append(words[:300])
         try:
-            cnt = min(node.get_child_count(), 160)
+            cnt = min(node.get_child_count(), 200)
         except Exception:
             cnt = 0
         for i in range(cnt):
+            if time.monotonic() > deadline:
+                break
             try:
                 ch = node.get_child_at_index(i)
                 if ch:
@@ -605,7 +651,30 @@ def walk_ui(w, max_controls=260):
                 continue
 
     visit(root, 0)
+    if extra_roots:
+        for er in extra_roots:
+            if er and er != root:
+                visit(er, 0)
     return controls, on_texts, off_texts, nodes_by_id
+
+def popup_roots_for(w):
+    Atspi = get_atspi()
+    root = find_atspi_win(w)
+    if not Atspi or not root:
+        return []
+    out = []
+    try:
+        app = root.get_application()
+        if app:
+            for i in range(min(app.get_child_count(), 16)):
+                ch = app.get_child_at_index(i)
+                if ch and ch != root:
+                    st = atspi_state_names(ch, Atspi)
+                    if "showing" in st or "visible" in st:
+                        out.append(ch)
+    except Exception:
+        pass
+    return out
 
 def browser_url_from_controls(controls):
     for c in controls:
@@ -615,18 +684,42 @@ def browser_url_from_controls(controls):
                 return v if "://" in v else f"https://{v}"
     return None
 
+_SCALE_CACHE = [None]
+def display_scale():
+    if _SCALE_CACHE[0] is not None:
+        return _SCALE_CACHE[0]
+    for env_k in ("NOVA_SCALE", "GDK_SCALE"):
+        raw = os.environ.get(env_k)
+        if raw:
+            try:
+                v = float(raw)
+                if 0.5 <= v <= 4.0:
+                    _SCALE_CACHE[0] = v
+                    return v
+            except Exception:
+                pass
+    try:
+        import gi
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk
+        disp = Gdk.Display.get_default()
+        if disp and disp.get_n_monitors() > 0:
+            mon = disp.get_primary_monitor() or disp.get_monitor(0)
+            s = float(mon.get_scale_factor() or 1)
+            if 0.5 <= s <= 4.0:
+                _SCALE_CACHE[0] = s
+                return s
+    except Exception:
+        pass
+    _SCALE_CACHE[0] = 1.0
+    return 1.0
+
+def to_phys(x, y):
+    s = display_scale()
+    return int(round(float(x) * s)), int(round(float(y) * s))
+
 def screen_geometry():
-    if os.environ.get("DISPLAY"):
-        try:
-            from Xlib import display as xdisplay
-            d = xdisplay.Display()
-            s = d.screen()
-            w, h = int(s.width_in_pixels), int(s.height_in_pixels)
-            d.close()
-            if w > 0 and h > 0:
-                return [0, 0, w, h]
-        except Exception:
-            pass
+    # Return global logical screen points (matching Tauri/Gdk/overlay coordinate space).
     try:
         import gi
         gi.require_version("Gdk", "3.0")
@@ -642,53 +735,66 @@ def screen_geometry():
                 return [int(x0), int(y0), int(x1 - x0), int(y1 - y0)]
     except Exception:
         pass
+    if os.environ.get("DISPLAY"):
+        try:
+            from Xlib import display as xdisplay
+            d = xdisplay.Display()
+            s = d.screen()
+            sc = display_scale()
+            w, h = int(round(s.width_in_pixels / sc)), int(round(s.height_in_pixels / sc))
+            d.close()
+            if w > 0 and h > 0:
+                return [0, 0, w, h]
+        except Exception:
+            pass
     return [0, 0, 1920, 1080]
 
 def capture_raw_screen(tmp_png):
-    # 0. Reuse live ScreenCast frame if active (zero compositor popups on Wayland)
+    # 0. Reuse live ScreenCast frame if active (exact path from NOVA_LIVE_FRAME or newest nova-live-frame*.jpg).
     rt_dir = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
-    live_jpg = os.path.join(rt_dir, "nova-live-frame.jpg")
-    try:
-        st = os.stat(live_jpg)
-        if st.st_size > 0 and (time.time() - st.st_mtime) < 6.0:
-            shutil.copyfile(live_jpg, tmp_png)
-            return True
-    except Exception:
-        pass
-    # 1. GNOME Shell DBus Screenshot (fast on older GNOME when permitted)
-    if os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+    cands = []
+    if os.environ.get("NOVA_LIVE_FRAME"):
+        cands.append(os.environ["NOVA_LIVE_FRAME"])
+    cands.extend(sorted(glob.glob(os.path.join(rt_dir, "nova-live-frame*.jpg")), key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0, reverse=True))
+    for live_jpg in cands:
         try:
-            import dbus
-            bus = dbus.SessionBus()
-            shell = bus.get_object("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot")
-            ok, fname = shell.Screenshot(False, False, tmp_png, dbus_interface="org.gnome.Shell.Screenshot", timeout=2.0)
-            if ok and os.path.isfile(str(fname)) and os.path.getsize(str(fname)) > 0:
-                if str(fname) != tmp_png:
-                    shutil.move(str(fname), tmp_png)
+            st = os.stat(live_jpg)
+            if st.st_size > 0 and (time.time() - st.st_mtime) < 6.0:
+                shutil.copyfile(live_jpg, tmp_png)
                 return True
         except Exception:
             pass
-    # 2. Silent compositor CLI tools (grim on wlroots/Hyprland/Sway, spectacle -b -n on KDE; never interactive gnome-screenshot)
-    cmds = []
-    if os.environ.get("WAYLAND_DISPLAY"):
-        if shutil.which("grim"):
-            cmds.append(["grim", tmp_png])
-        if shutil.which("spectacle"):
-            cmds.append(["spectacle", "-b", "-n", "-o", tmp_png])
+    is_wayland = bool(os.environ.get("WAYLAND_DISPLAY"))
+    # 1. Silent Wayland compositor CLI tools (grim on wlroots/Hyprland/Sway, spectacle -b -n on KDE).
+    if is_wayland:
+        for cmd in (
+            (["grim", tmp_png] if shutil.which("grim") else None),
+            (["spectacle", "-b", "-n", "-o", tmp_png] if shutil.which("spectacle") else None),
+        ):
+            if not cmd:
+                continue
+            try:
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, timeout=2.5)
+                if os.path.isfile(tmp_png) and os.path.getsize(tmp_png) > 0:
+                    return True
+            except Exception:
+                pass
+        # Never fall through to XWayland root capture on Wayland: it returns black frames for native Wayland apps.
+        return False
+    # 2. X11 silent screenshot tools + GdkPixbuf root window.
     if os.environ.get("DISPLAY"):
-        if shutil.which("scrot"):
-            cmds.append(["scrot", "-o", tmp_png])
-        if shutil.which("import"):
-            cmds.append(["import", "-window", "root", tmp_png])
-    for cmd in cmds:
-        try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, timeout=2.5)
-            if os.path.isfile(tmp_png) and os.path.getsize(tmp_png) > 0:
-                return True
-        except Exception:
-            pass
-    # 3. GdkPixbuf X11 root window
-    if os.environ.get("DISPLAY"):
+        for cmd in (
+            (["scrot", "-o", tmp_png] if shutil.which("scrot") else None),
+            (["import", "-window", "root", tmp_png] if shutil.which("import") else None),
+        ):
+            if not cmd:
+                continue
+            try:
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, timeout=2.5)
+                if os.path.isfile(tmp_png) and os.path.getsize(tmp_png) > 0:
+                    return True
+            except Exception:
+                pass
         try:
             import gi
             gi.require_version("Gdk", "3.0")
@@ -710,11 +816,14 @@ def save_cropped_resized(src_path, out_file, crop_bounds, max_dim=1568, quality=
     pb = GdkPixbuf.Pixbuf.new_from_file(src_path)
     W, H = pb.get_width(), pb.get_height()
     if crop_bounds:
-        cx, cy, cw, ch = [int(v) for v in crop_bounds]
-        x0 = max(0, min(W - 1, cx))
-        y0 = max(0, min(H - 1, cy))
-        w0 = max(1, min(W - x0, cw))
-        h0 = max(1, min(H - y0, ch))
+        desk = screen_geometry()
+        sx = float(W) / float(max(1, desk[2]))
+        sy = float(H) / float(max(1, desk[3]))
+        cx, cy, cw, ch = crop_bounds
+        x0 = max(0, min(W - 1, int(round((cx - desk[0]) * sx))))
+        y0 = max(0, min(H - 1, int(round((cy - desk[1]) * sy))))
+        w0 = max(1, min(W - x0, int(round(cw * sx))))
+        h0 = max(1, min(H - y0, int(round(ch * sy))))
         if w0 > 10 and h0 > 10 and (x0 > 0 or y0 > 0 or w0 < W or h0 < H):
             pb = pb.new_subpixbuf(x0, y0, w0, h0)
     w, h = pb.get_width(), pb.get_height()
@@ -762,7 +871,25 @@ def focus_window(w):
                 comp.grab_focus()
         except Exception:
             pass
-    time.sleep(0.06)
+    time.sleep(0.03)
+
+def portal_input(payload):
+    sock_path = os.environ.get("NOVA_PORTAL_SOCK")
+    if not sock_path or not os.path.exists(sock_path):
+        return False
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(4.0)
+        s.connect(sock_path)
+        s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        data = s.recv(4096).decode("utf-8", "ignore").strip()
+        s.close()
+        if not data:
+            return False
+        res = json.loads(data.splitlines()[0])
+        return bool(res.get("ok"))
+    except Exception:
+        return False
 
 def ydotool_ready():
     if not shutil.which("ydotool"):
@@ -773,17 +900,21 @@ def ydotool_ready():
     return False
 
 def physical_move(x, y):
-    ix, iy = int(round(x)), int(round(y))
-    if ydotool_ready():
-        subprocess.run(["ydotool", "mousemove", "--absolute", "-x", str(ix), "-y", str(iy)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+    fx, fy = float(x), float(y)
+    if os.environ.get("WAYLAND_DISPLAY") and portal_input({"op": "move", "x": fx, "y": fy}):
         return True
+    px, py = to_phys(fx, fy)
+    if ydotool_ready():
+        r = subprocess.run(["ydotool", "mousemove", "--absolute", "-x", str(px), "-y", str(py)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+        if r.returncode == 0:
+            return True
     if os.environ.get("DISPLAY"):
         try:
             from Xlib import display as xdisplay
             from Xlib.ext import xtest
             from Xlib import X
             d = xdisplay.Display()
-            xtest.fake_input(d, X.MotionNotify, x=ix, y=iy)
+            xtest.fake_input(d, X.MotionNotify, x=px, y=py)
             d.sync()
             d.close()
             return True
@@ -792,38 +923,47 @@ def physical_move(x, y):
     Atspi = get_atspi()
     if Atspi and hasattr(Atspi, "generate_mouse_event"):
         try:
-            Atspi.generate_mouse_event(ix, iy, "abs")
+            Atspi.generate_mouse_event(px, py, "abs")
             return True
         except Exception:
             pass
     return False
 
 def physical_click(x, y, button=1, count=1):
-    ix, iy = int(round(x)), int(round(y))
-    physical_move(ix, iy)
-    time.sleep(0.03)
+    fx, fy = float(x), float(y)
+    if os.environ.get("WAYLAND_DISPLAY") and portal_input({"op": "click", "x": fx, "y": fy, "button": int(button), "count": int(count)}):
+        return True
+    px, py = to_phys(fx, fy)
+    physical_move(fx, fy)
+    time.sleep(0.02)
     if ydotool_ready():
         btn_code = {1: "0xC0", 2: "0xC2", 3: "0xC1"}.get(button, "0xC0")
+        ok = True
         for _ in range(count):
-            subprocess.run(["ydotool", "click", btn_code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
-            time.sleep(0.04)
-        return True
+            r = subprocess.run(["ydotool", "click", btn_code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+            if r.returncode != 0:
+                ok = False
+                break
+            time.sleep(0.03)
+        if ok:
+            return True
     if shutil.which("xdotool") and os.environ.get("DISPLAY"):
-        subprocess.run(["xdotool", "mousemove", str(ix), str(iy), "click", "--repeat", str(count), str(button)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.2)
-        return True
+        r = subprocess.run(["xdotool", "mousemove", str(px), str(py), "click", "--repeat", str(count), str(button)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.2)
+        if r.returncode == 0:
+            return True
     if os.environ.get("DISPLAY"):
         try:
             from Xlib import display as xdisplay, X
             from Xlib.ext import xtest
             d = xdisplay.Display()
-            xtest.fake_input(d, X.MotionNotify, x=ix, y=iy)
+            xtest.fake_input(d, X.MotionNotify, x=px, y=py)
             for _ in range(count):
                 xtest.fake_input(d, X.ButtonPress, button)
                 d.sync()
-                time.sleep(0.035)
+                time.sleep(0.025)
                 xtest.fake_input(d, X.ButtonRelease, button)
                 d.sync()
-                time.sleep(0.035)
+                time.sleep(0.025)
             d.close()
             return True
         except Exception:
@@ -832,23 +972,26 @@ def physical_click(x, y, button=1, count=1):
     if Atspi and hasattr(Atspi, "generate_mouse_event"):
         try:
             ev = {1: "b1d" if count == 2 else "b1c", 3: "b3c"}.get(button, "b1c")
-            Atspi.generate_mouse_event(ix, iy, ev)
+            Atspi.generate_mouse_event(px, py, ev)
             return True
         except Exception:
             pass
     return False
 
 def physical_scroll(x, y, direction, amount=4):
-    ix, iy = int(round(x)), int(round(y))
-    physical_move(ix, iy)
-    btn = {"up": 4, "down": 5, "left": 6, "right": 7}.get(direction, 5)
+    fx, fy = float(x), float(y)
     clicks = max(1, min(40, int(amount or 4)))
+    if os.environ.get("WAYLAND_DISPLAY") and portal_input({"op": "scroll", "x": fx, "y": fy, "direction": direction, "amount": clicks}):
+        return True
+    px, py = to_phys(fx, fy)
+    physical_move(fx, fy)
+    btn = {"up": 4, "down": 5, "left": 6, "right": 7}.get(direction, 5)
     if os.environ.get("DISPLAY"):
         try:
             from Xlib import display as xdisplay, X
             from Xlib.ext import xtest
             d = xdisplay.Display()
-            xtest.fake_input(d, X.MotionNotify, x=ix, y=iy)
+            xtest.fake_input(d, X.MotionNotify, x=px, y=py)
             for _ in range(clicks):
                 xtest.fake_input(d, X.ButtonPress, btn)
                 xtest.fake_input(d, X.ButtonRelease, btn)
@@ -889,6 +1032,8 @@ def set_clipboard_text(text):
         return False
 
 def press_combo(mods, key_name):
+    if os.environ.get("WAYLAND_DISPLAY") and portal_input({"op": "key", "mods": list(mods), "key": str(key_name)}):
+        return True
     if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wtype"):
         args = ["wtype"]
         for m in mods:
@@ -941,6 +1086,12 @@ def press_combo(mods, key_name):
 def type_string(text):
     if not text:
         return True
+    if os.environ.get("WAYLAND_DISPLAY"):
+        if set_clipboard_text(text) and portal_input({"op": "key", "mods": ["ctrl"], "key": "v"}):
+            time.sleep(0.04)
+            return True
+        if portal_input({"op": "type", "text": str(text)}):
+            return True
     if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wtype"):
         r = subprocess.run(["wtype", "--", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0)
         if r.returncode == 0:
@@ -998,6 +1149,21 @@ def atspi_set_text(node, text):
         pass
     return False
 
+def scroll_node_into_view(node):
+    if not node:
+        return False
+    try:
+        comp = node.get_component_iface()
+        if comp and hasattr(comp, "scroll_to"):
+            Atspi = get_atspi()
+            if Atspi and hasattr(Atspi, "ScrollType"):
+                comp.scroll_to(Atspi.ScrollType.ANYWHERE)
+                time.sleep(0.08)
+                return True
+    except Exception:
+        pass
+    return False
+
 def emit_step(bounds, borrowed):
     if not borrowed[0]:
         borrowed[0] = True
@@ -1006,7 +1172,7 @@ def emit_step(bounds, borrowed):
     if bounds and len(bounds) == 4:
         sys.stderr.write('@' + json.dumps({"ev": "step", "bounds": [int(round(v)) for v in bounds]}) + '\n')
         sys.stderr.flush()
-        time.sleep(0.14)
+        time.sleep(0.06)
 
 def ocr_tsv(target, query, want_all=False):
     if not shutil.which("tesseract"):
@@ -1021,17 +1187,34 @@ def ocr_tsv(target, query, want_all=False):
         if not capture_raw_screen(tmp_png):
             return []
         crop = w["bounds"] if w else None
-        ox, oy = (crop[0], crop[1]) if crop else (0, 0)
+        desk = screen_geometry()
+        ox, oy = (crop[0], crop[1]) if crop else (desk[0], desk[1])
+        ref_w = float(crop[2] if crop else desk[2])
+        ref_h = float(crop[3] if crop else desk[3])
+        img_w, img_h = ref_w, ref_h
         if crop:
             fd2, cropped = tempfile.mkstemp(prefix="nova-ocr-c-", suffix=".png")
             os.close(fd2)
             try:
-                save_cropped_resized(tmp_png, cropped, crop, max_dim=None)
+                dims = save_cropped_resized(tmp_png, cropped, crop, max_dim=None)
+                img_w, img_h = float(dims[0]), float(dims[1])
                 os.replace(cropped, tmp_png)
             except Exception:
                 try: os.unlink(cropped)
                 except Exception: pass
-                ox, oy = 0, 0
+                ox, oy = desk[0], desk[1]
+                ref_w, ref_h = float(desk[2]), float(desk[3])
+        else:
+            try:
+                import gi
+                gi.require_version("GdkPixbuf", "2.0")
+                from gi.repository import GdkPixbuf
+                pb = GdkPixbuf.Pixbuf.new_from_file(tmp_png)
+                img_w, img_h = float(pb.get_width()), float(pb.get_height())
+            except Exception:
+                pass
+        inv_x = ref_w / max(1.0, img_w)
+        inv_y = ref_h / max(1.0, img_h)
         r = subprocess.run(["tesseract", tmp_png, "stdout", "--psm", "6", "tsv"], capture_output=True, text=True, timeout=5.0)
         lines = {}
         for row in (r.stdout or "").splitlines()[1:]:
@@ -1054,11 +1237,11 @@ def ocr_tsv(target, query, want_all=False):
             ff = fold(full)
             if qf not in ff:
                 continue
-            x0 = min(w[1] for w in words) + ox
-            y0 = min(w[2] for w in words) + oy
-            x1 = max(w[1] + w[3] for w in words) + ox
-            y1 = max(w[2] + w[4] for w in words) + oy
-            matches.append({"text": full, "bounds": [x0, y0, x1 - x0, y1 - y0]})
+            x0 = int(round(min(w[1] for w in words) * inv_x + ox))
+            y0 = int(round(min(w[2] for w in words) * inv_y + oy))
+            x1 = int(round(max(w[1] + w[3] for w in words) * inv_x + ox))
+            y1 = int(round(max(w[2] + w[4] for w in words) * inv_y + oy))
+            matches.append({"text": full, "bounds": [x0, y0, max(1, x1 - x0), max(1, y1 - y0)]})
             if not want_all and len(matches) >= 8:
                 break
         return matches
@@ -1086,7 +1269,8 @@ def main():
         if w.get("title"):
             res["title"] = w["title"]
         if match_app(w, "browser"):
-            ctrls, _, _, _ = walk_ui(w, 80)
+            # Fast toolbar-only walk (depth <= 10, 0.25s budget) so front() never times out on giant pages.
+            ctrls, _, _, _ = walk_ui(w, 24, max_depth=10, time_budget=0.25)
             u = browser_url_from_controls(ctrls)
             if u:
                 res["url"] = u
@@ -1256,11 +1440,36 @@ def main():
         controls, _, _, nodes = walk_ui(w, 260)
         done = []
         borrowed = [False]
+        dirty = [False]
+        steps_list = plan.get("steps") or []
 
-        def refresh_ui():
+        def refresh_ui(include_popups=False):
             nonlocal controls, nodes
-            time.sleep(0.12)
-            controls, _, _, nodes = walk_ui(w, 260)
+            time.sleep(0.06)
+            extras = popup_roots_for(w) if include_popups else None
+            controls, _, _, nodes = walk_ui(w, 260, extra_roots=extras)
+            dirty[0] = False
+
+        def ensure_fresh(include_popups=False):
+            if dirty[0] or include_popups:
+                refresh_ui(include_popups=include_popups)
+
+        def click_control(c, node):
+            b = c["bounds"]
+            if c.get("offscreen") and scroll_node_into_view(node):
+                nb = atspi_bounds(node, get_atspi())
+                if nb:
+                    b = nb
+            emit_step(b, borrowed)
+            cx, cy = b[0] + b[2] / 2.0, b[1] + b[3] / 2.0
+            # Real pointer clicks (RemoteDesktop portal on Wayland / scaled XTest on X11) trigger JS/SPA handlers reliably.
+            has_portal = bool(os.environ.get("WAYLAND_DISPLAY") and os.environ.get("NOVA_PORTAL_SOCK") and os.path.exists(os.environ.get("NOVA_PORTAL_SOCK") or ""))
+            if not os.environ.get("WAYLAND_DISPLAY") or has_portal or ydotool_ready():
+                if not physical_click(cx, cy):
+                    atspi_do_click(node)
+            else:
+                if not atspi_do_click(node):
+                    physical_click(cx, cy)
 
         def pick_by_text(q, near=None, roles=None):
             qf = fold(q)
@@ -1271,7 +1480,7 @@ def main():
                 lbl = fold(c.get("label"))
                 val = fold(c.get("value"))
                 if qf == lbl or qf in lbl or (val and qf == val):
-                    cands.append((0 if qf == lbl else 1, c))
+                    cands.append((0 if qf == lbl else 1, 0 if not c.get("offscreen") else 1, c))
             if not cands:
                 return None
             if near:
@@ -1279,18 +1488,19 @@ def main():
                 anchors = [c for c in controls if nf in fold(c.get("label")) or nf in fold(c.get("value"))]
                 if anchors and anchors[0].get("bounds"):
                     ax, ay = anchors[0]["bounds"][0], anchors[0]["bounds"][1]
-                    cands.sort(key=lambda pair: (pair[0], abs((pair[1]["bounds"][1] - ay)) + abs((pair[1]["bounds"][0] - ax)) * 0.4))
-                    return cands[0][1]
-            cands.sort(key=lambda pair: pair[0])
-            return cands[0][1]
+                    cands.sort(key=lambda pair: (pair[0], abs((pair[2]["bounds"][1] - ay)) + abs((pair[2]["bounds"][0] - ax)) * 0.4))
+                    return cands[0][2]
+            cands.sort(key=lambda pair: (pair[0], pair[1]))
+            return cands[0][2]
 
-        for idx, step in enumerate(plan.get("steps") or []):
+        for idx, step in enumerate(steps_list):
             op = step.get("do")
             step_no = idx + 1
             if op == "wait":
                 secs = max(0.05, min(15.0, float(step.get("seconds") or 0.5)))
                 time.sleep(secs)
                 done.append(f"waited {secs:g}s")
+                dirty[0] = True
                 continue
 
             if op in ("click", "focus"):
@@ -1299,35 +1509,30 @@ def main():
                 if not c:
                     print(json.dumps({"ok": False, "error": f"Step {step_no}: control {cid} is no longer there. Read the window again.", "done": done}))
                     return
-                b = c["bounds"]
-                emit_step(b, borrowed)
                 node = nodes.get(cid)
                 if op == "focus":
+                    emit_step(c["bounds"], borrowed)
                     if node and node.get_component_iface():
                         node.get_component_iface().grab_focus()
                     else:
-                        physical_click(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)
+                        physical_click(c["bounds"][0] + c["bounds"][2] / 2.0, c["bounds"][1] + c["bounds"][3] / 2.0)
                     done.append(f"focused \"{c.get('label') or c['role']}\"")
                 else:
-                    if not atspi_do_click(node):
-                        physical_click(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)
+                    click_control(c, node)
                     done.append(f"clicked \"{c.get('label') or c['role']}\"")
-                refresh_ui()
+                dirty[0] = True
                 continue
 
             if op == "click_text":
+                ensure_fresh()
                 txt = str(step.get("text") or "").strip()
                 c = pick_by_text(txt, near=step.get("near"))
                 if not c:
                     print(json.dumps({"ok": False, "error": f"Step {step_no}: no visible text \"{txt}\" in {w['app']}.", "done": done}))
                     return
-                b = c["bounds"]
-                emit_step(b, borrowed)
-                node = nodes.get(c["id"])
-                if not atspi_do_click(node):
-                    physical_click(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)
+                click_control(c, nodes.get(c["id"]))
                 done.append(f"clicked \"{c.get('label') or txt}\"")
-                refresh_ui()
+                dirty[0] = True
                 continue
 
             if op == "click_at":
@@ -1338,10 +1543,11 @@ def main():
                 emit_step([x - 12, y - 12, 24, 24], borrowed)
                 physical_click(x, y)
                 done.append(f"clicked at ({int(round(x))}, {int(round(y))})")
-                refresh_ui()
+                dirty[0] = True
                 continue
 
             if op in ("fill", "set"):
+                ensure_fresh()
                 field_q = str(step.get("field") or "").strip()
                 cid = step.get("id")
                 val = str(step.get("text") or "")
@@ -1355,20 +1561,25 @@ def main():
                 if not c:
                     print(json.dumps({"ok": False, "error": f"Step {step_no}: couldn't find field \"{field_q}\" in {w['app']}.", "done": done}))
                     return
-                b = c["bounds"]
-                emit_step(b, borrowed)
                 node = nodes.get(c["id"])
-                if not atspi_set_text(node, val):
-                    physical_click(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)
-                    time.sleep(0.05)
-                    press_combo(["ctrl"], "a")
-                    press_combo([], "BackSpace")
-                    type_string(val)
-                refresh_ui()
-                done.append(f"filled \"{c.get('label') or field_q or c['role']}\"")
+                click_control(c, node)
+                time.sleep(0.04)
+                press_combo(["ctrl"], "a")
+                press_combo([], "BackSpace")
+                type_string(val)
+                time.sleep(0.06)
+                after_val = node_text(node)
+                if val and fold(val[:24]) not in fold(after_val):
+                    atspi_set_text(node, val)
+                    time.sleep(0.04)
+                    after_val = node_text(node)
+                confirmed = (not val) or (fold(val[:24]) in fold(after_val))
+                done.append(f"filled \"{c.get('label') or field_q or c['role']}\"" + ("" if confirmed else " (couldn't confirm the field took it)"))
+                dirty[0] = True
                 continue
 
             if op == "choose":
+                ensure_fresh()
                 field_q = str(step.get("field") or "").strip()
                 opt_q = str(step.get("option") or "").strip()
                 cid = step.get("id")
@@ -1376,21 +1587,16 @@ def main():
                 if not c:
                     print(json.dumps({"ok": False, "error": f"Step {step_no}: couldn't find dropdown \"{field_q}\" in {w['app']}.", "done": done}))
                     return
-                emit_step(c["bounds"], borrowed)
-                node = nodes.get(c["id"])
-                if not atspi_do_click(node):
-                    physical_click(c["bounds"][0] + c["bounds"][2] / 2.0, c["bounds"][1] + c["bounds"][3] / 2.0)
-                time.sleep(0.18)
-                refresh_ui()
+                click_control(c, nodes.get(c["id"]))
+                time.sleep(0.15)
+                refresh_ui(include_popups=True)
                 opt = pick_by_text(opt_q)
                 if opt:
-                    emit_step(opt["bounds"], borrowed)
-                    if not atspi_do_click(nodes.get(opt["id"])):
-                        physical_click(opt["bounds"][0] + opt["bounds"][2] / 2.0, opt["bounds"][1] + opt["bounds"][3] / 2.0)
+                    click_control(opt, nodes.get(opt["id"]))
                 else:
                     type_string(opt_q)
                     press_combo([], "Return")
-                refresh_ui()
+                dirty[0] = True
                 done.append(f"chose \"{opt_q}\" in \"{c.get('label') or field_q}\"")
                 continue
 
@@ -1400,7 +1606,7 @@ def main():
                 focused_c = next((x for x in controls if x.get("focused") and x.get("bounds")), None)
                 emit_step(focused_c["bounds"] if focused_c else [wb[0] + wb[2] / 2 - 20, wb[1] + wb[3] / 2 - 12, 40, 24], borrowed)
                 type_string(val)
-                refresh_ui()
+                dirty[0] = True
                 done.append(f"typed {len(val)} chars")
                 continue
 
@@ -1415,7 +1621,7 @@ def main():
                     sys.stderr.write('@{"ev":"borrow"}\n')
                     sys.stderr.flush()
                 press_combo(parsed["mods"], parsed["key"])
-                refresh_ui()
+                dirty[0] = True
                 done.append(f"pressed {key_val}")
                 continue
 
@@ -1433,14 +1639,14 @@ def main():
                 prev_sig = None
                 for _ in range(loops):
                     physical_scroll(sx, sy, direction, amount if not step.get("to_end") else 8)
-                    time.sleep(0.18 if step.get("to_end") else 0.08)
+                    time.sleep(0.14 if step.get("to_end") else 0.05)
                     if step.get("to_end"):
                         controls, on_t, _, nodes = walk_ui(w, 260)
                         sig = (len(controls), "\n".join(on_t[:25]))
                         if sig == prev_sig:
                             break
                         prev_sig = sig
-                refresh_ui()
+                dirty[0] = True
                 done.append(f"scrolled {direction}")
                 continue
 

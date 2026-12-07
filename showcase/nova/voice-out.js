@@ -75,17 +75,20 @@
     }
     const fresh = m.id !== id;
     if (fresh) { stop(); id = m.id; secs = 0; sched = []; if (!late) lead = Math.max(LEAD, lead * 0.75); late = false; }
+    // If native fallback already took over because WebAudio stayed suspended, keep WebAudio silent so queued chunks
+    // never suddenly burst out on top of paplay/aplay if AudioContext resumes later.
+    const gainTarget = (m.mute || (blockedReported && a.state !== 'running')) ? 0 : 1;
     const b = pcm(m.pcm, m.rate || 44100), s = a.createBufferSource();
     s.buffer = b; s.connect(out);
     const now = a.currentTime;
-    const gainTarget = m.mute ? 0 : 1;
     // A new reply fades in over 30 ms (a replaced reply's tail never plays at full level). Don't duck mid-reply if
     // live briefly emptied between chunks, which causes audible clicks on streamed audio.
     if (fresh) {
       out.gain.cancelScheduledValues(now);
       out.gain.setValueAtTime(0, now);
-      out.gain.linearRampToValueAtTime(gainTarget, now + 0.03);
-    } else if (m.mute && out.gain.value !== 0) {
+      if (gainTarget > 0) out.gain.linearRampToValueAtTime(gainTarget, now + 0.03);
+    } else if (gainTarget === 0) {
+      out.gain.cancelScheduledValues(now);
       out.gain.setValueAtTime(0, now);
     }
     const gap = endAt ? now - endAt : 0; // > 0: what was queued has already played out

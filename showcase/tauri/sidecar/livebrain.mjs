@@ -15,13 +15,17 @@ import { SLOW_TOOLS } from './tools.mjs';
 
 export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. To wave, celebrate, react with your body, come to the cursor, hide, or change your look or size on screen, call animate_nova instead of writing tags. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly right away. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one). Reply in the language they're speaking and keep that one language for the whole call: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English.`;
 
+/** Side-effect UI tools that should execute without prompting Gemini Live to generate a second spoken turn. */
+export const SILENT_TOOLS = new Set(['animate_nova', 'plan_steps']);
+
 /** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools. */
 export function liveDeclarations(tools, slow = SLOW_TOOLS) {
   const functionDeclarations = [];
   for (const t of tools) {
     let schema;
     try { schema = resolveToolSchema(t); } catch { continue; } // unconvertible schema: left out
-    functionDeclarations.push({ name: t.name, description: t.description, parametersJsonSchema: schema, ...(slow.has(t.name) ? { behavior: 'NON_BLOCKING' } : {}) });
+    const nonBlocking = slow.has(t.name) || SILENT_TOOLS.has(t.name);
+    functionDeclarations.push({ name: t.name, description: t.description, parametersJsonSchema: schema, ...(nonBlocking ? { behavior: 'NON_BLOCKING' } : {}) });
   }
   return [{ functionDeclarations }];
 }
@@ -71,7 +75,8 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
   // separately, so a slow one never holds back what Gemini is waiting on. toolEnd fires as the answer goes out. A
   // cancelled call is dropped at once (its tool may ignore the abort) and gets no answer.
   function batch(calls) {
-    for (const group of [calls.filter((c) => !slow.has(c.name)), calls.filter((c) => slow.has(c.name))]) if (group.length) answer(group);
+    const isNonBlock = (c) => slow.has(c.name) || SILENT_TOOLS.has(c.name);
+    for (const group of [calls.filter((c) => !isNonBlock(c)), calls.filter((c) => isNonBlock(c))]) if (group.length) answer(group);
   }
   async function answer(group) {
     const done = (await Promise.all(group.map(run))).filter(Boolean);
@@ -81,7 +86,7 @@ export function createLiveBrain({ emit, tools, system, slow = SLOW_TOOLS, speech
         id,
         name,
         response,
-        ...(slow.has(name) ? { scheduling: 'WHEN_IDLE' } : {}),
+        ...(SILENT_TOOLS.has(name) ? { scheduling: 'SILENT' } : slow.has(name) ? { scheduling: 'WHEN_IDLE' } : {}),
       })));
     }
     flush();

@@ -3,7 +3,7 @@
 // and a file that fails to parse is kept aside as *.corrupt-<time> instead of being overwritten.
 import { dataPaths, novaDir } from './datadir.mjs';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, renameSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -253,18 +253,66 @@ const saveMemory = () => (memoryReadOnly ? Promise.resolve() : writeJson(MEMORY,
  * 'in 1h30m', 'in 2 days' measured from `now`.
  */
 const UNIT = { s: 1e3, sec: 1e3, secs: 1e3, second: 1e3, seconds: 1e3, m: 6e4, min: 6e4, mins: 6e4, minute: 6e4, minutes: 6e4,
-  h: 36e5, hr: 36e5, hrs: 36e5, hour: 36e5, hours: 36e5, d: 864e5, day: 864e5, days: 864e5 };
+  h: 36e5, hr: 36e5, hrs: 36e5, hour: 36e5, hours: 36e5, d: 864e5, day: 864e5, days: 864e5, w: 7 * 864e5, wk: 7 * 864e5, week: 7 * 864e5, weeks: 7 * 864e5 };
+function parseClock(raw) {
+  const m = /^(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(raw.trim());
+  if (!m) return null;
+  let h = parseInt(m[1], 10);
+  const min = m[2] ? parseInt(m[2], 10) : 0;
+  const ap = m[3]?.toLowerCase();
+  if (min > 59 || h > 23) return null;
+  if (ap === 'pm' && h < 12) h += 12;
+  else if (ap === 'am' && h === 12) h = 0;
+  else if (ap && h > 12) return null;
+  return { h, min };
+}
 export function parseDue(due, now = Date.now()) {
   if (due == null || due === '') return null;
   const s = String(due).trim().toLowerCase();
   const rel = /^(?:in\s+)?((?:\d+(?:\.\d+)?\s*[a-z]+\s*)+)$/.exec(s);
-  if (rel && /^in\s/.test(s)) {
+  if (rel && (/^in\s/.test(s) || /^\d+(?:\.\d+)?\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|week|weeks)(?:\s|$)/.test(s))) {
     let ms = 0;
     for (const [, n, u] of rel[1].matchAll(/(\d+(?:\.\d+)?)\s*([a-z]+)/g)) {
       if (!UNIT[u]) return undefined;
       ms += parseFloat(n) * UNIT[u];
     }
     return ms > 0 ? now + ms : undefined;
+  }
+  if (s === 'tonight') {
+    const d = new Date(now);
+    d.setHours(20, 0, 0, 0);
+    if (d.getTime() <= now) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+  const tom = /^tomorrow(?:\s+(?:at\s+)?(.+))?$/.exec(s);
+  if (tom) {
+    const d = new Date(now);
+    d.setDate(d.getDate() + 1);
+    const clk = tom[1] ? parseClock(tom[1]) : { h: 9, min: 0 };
+    if (!clk) return undefined;
+    d.setHours(clk.h, clk.min, 0, 0);
+    return d.getTime();
+  }
+  const tod = /^(?:today\s+|at\s+)(.+)$/.exec(s);
+  if (tod) {
+    const clk = parseClock(tod[1]);
+    if (clk) {
+      const d = new Date(now);
+      d.setHours(clk.h, clk.min, 0, 0);
+      if (d.getTime() <= now) d.setDate(d.getDate() + 1);
+      return d.getTime();
+    }
+  }
+  const nextDay = /^next\s+(sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?)(?:\s+(?:at\s+)?(.+))?$/.exec(s);
+  if (nextDay) {
+    const dayIdx = DAY_WORDS[nextDay[1]];
+    const clk = nextDay[2] ? parseClock(nextDay[2]) : { h: 9, min: 0 };
+    if (dayIdx == null || !clk) return undefined;
+    const d = new Date(now);
+    const delta = ((dayIdx - d.getDay() + 7) % 7) || 7;
+    d.setDate(d.getDate() + delta);
+    d.setHours(clk.h, clk.min, 0, 0);
+    return d.getTime();
   }
   const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T10:00`) : new Date(String(due).trim());
   return Number.isNaN(d.getTime()) ? undefined : d.getTime();
@@ -420,8 +468,10 @@ export async function clearFinished(now = Date.now()) {
 /** repeat: a rule parseRepeat understands ('daily', 'weekdays', 'every 2 hours', 'mon,wed,fri' …); it needs a due
  *  time, the first one of the series. A repeating reminder moves on to its next time each time it fires; a repeating
  *  commitment moves on when it's marked done. Dropping either ends the series. */
-export async function addCommitment(text, dueMs, kind = 'commitment', repeat = null) {
+export async function addCommitment(text, dueMs, kind = 'commitment', repeat = null, extra = {}) {
   const c = { id: newId('c'), text: String(text).trim().slice(0, 200), due: dueMs ?? null, createdAt: Date.now(), status: 'open', remindedAt: null, kind: kind === 'reminder' ? 'reminder' : 'commitment' };
+  if (extra?.notes) c.notes = String(extra.notes).trim().slice(0, 500);
+  if (extra?.priority && ['low', 'normal', 'high'].includes(extra.priority)) c.priority = extra.priority;
   const r = repeat ? parseRepeat(repeat) : null;
   if (r && c.due != null) {
     c.repeat = r.spec; c.repeatFrom = c.due;
@@ -441,9 +491,13 @@ export async function addCommitment(text, dueMs, kind = 'commitment', repeat = n
 
 /** repeat: a new rule, or null to stop repeating (it then stays as a one-off at its current time). Marking a
  *  repeating commitment done moves it on to its next time instead of closing it (`advanced` is set on the result). */
-export async function updateCommitment(id, { status, dueMs, repeat, keepSeries = false, now = Date.now() }) {
+export async function updateCommitment(id, { text, kind, notes, priority, status, dueMs, repeat, keepSeries = false, now = Date.now() }) {
   const c = loadMemory().commitments.find((x) => x.id === id);
   if (!c) return null;
+  if (text !== undefined && String(text).trim()) c.text = String(text).trim().slice(0, 200);
+  if (kind === 'reminder' || kind === 'commitment') c.kind = kind;
+  if (notes !== undefined) { const n = String(notes ?? '').trim().slice(0, 500); if (n) c.notes = n; else delete c.notes; }
+  if (priority !== undefined) { if (['low', 'normal', 'high'].includes(priority)) c.priority = priority; else delete c.priority; }
   // A new time moves a repeating series to it, unless keepSeries: then only this time moves (a snooze), and after it
   // goes off the series carries on at its usual times.
   if (dueMs !== undefined) { c.due = dueMs; c.remindedAt = null; if (c.repeat && !keepSeries) c.repeatFrom = dueMs; }
@@ -480,44 +534,129 @@ export async function applySynced({ commitments, facts }, basis) {
 
 // ---------- facts (long-term memory about the user) ----------
 
-const FACT_CAP = 150;
+const FACT_CAP = 500;
 export const listFacts = () => loadMemory().facts.slice();
 
+const STOP = new Set('the a an and or but to of in on at for with is are was were be it this that my me i you your his her its our their what how when where why can do does just like about from have has had will would should could not no yes so if then than'.split(' '));
+const words = (t) => new Set((String(t).toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}_+-]{1,}/gu) ?? []).filter((w) => !STOP.has(w)));
+const jaccard = (a, b) => {
+  if (!a.size || !b.size) return 0;
+  let inter = 0;
+  for (const w of a) if (b.has(w)) inter++;
+  return inter / (a.size + b.size - inter);
+};
+
 /** Saves a fact; a near-duplicate of an existing one replaces it instead of piling up. */
-export async function addFact(text) {
+export async function addFact(text, { category, pinned } = {}) {
   const t = String(text).trim().replace(/\s+/g, ' ').slice(0, 240);
-  const key = t.toLowerCase().replace(/[^a-z0-9 ]/g, '');
+  const key = t.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '');
   const facts = loadMemory().facts;
-  const same = facts.find((f) => f.text.toLowerCase().replace(/[^a-z0-9 ]/g, '') === key);
-  if (same) { same.updatedAt = Date.now(); await saveMemory(); return same; }
-  const f = { id: newId('f'), text: t, createdAt: Date.now() };
+  const tw = words(t), tn = (t.match(/\d+(?:\.\d+)?/g) ?? []).join(',');
+  const same = facts.find((f) => {
+    if (f.text.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '') === key) return true;
+    if ((f.text.match(/\d+(?:\.\d+)?/g) ?? []).join(',') !== tn) return false;
+    const fw = words(f.text);
+    return tw.size >= 4 && fw.size >= 4 && jaccard(tw, fw) >= 0.85;
+  });
+  if (same) {
+    same.text = t.length >= same.text.length ? t : same.text;
+    same.updatedAt = Date.now();
+    if (category) same.category = String(category).slice(0, 32);
+    if (pinned !== undefined) same.pinned = !!pinned;
+    await saveMemory();
+    return same;
+  }
+  const f = { id: newId('f'), text: t, createdAt: Date.now(), ...(category ? { category: String(category).slice(0, 32) } : {}), ...(pinned ? { pinned: true } : {}) };
   facts.push(f);
-  if (facts.length > FACT_CAP) facts.splice(0, facts.length - FACT_CAP); // oldest go first
+  if (facts.length > FACT_CAP) {
+    // Evict oldest unpinned facts first; pinned facts stay protected.
+    let drop = facts.length - FACT_CAP;
+    for (let i = 0; i < facts.length && drop > 0;) {
+      if (!facts[i].pinned) { facts.splice(i, 1); drop--; } else i++;
+    }
+    if (drop > 0) facts.splice(0, drop);
+  }
   await saveMemory();
   return f;
 }
 
-// Picks which facts go into the prompt: the newest few always, then the ones that share words with
+/** Update an existing fact's text, category or pinned status. */
+export async function updateFact(id, { text, category, pinned } = {}) {
+  const f = loadMemory().facts.find((x) => x.id === id);
+  if (!f) return null;
+  if (text !== undefined && String(text).trim()) f.text = String(text).trim().replace(/\s+/g, ' ').slice(0, 240);
+  if (category !== undefined) { const c = String(category ?? '').trim().slice(0, 32); if (c) f.category = c; else delete f.category; }
+  if (pinned !== undefined) { if (pinned) f.pinned = true; else delete f.pinned; }
+  f.updatedAt = Date.now();
+  await saveMemory();
+  return f;
+}
+
+// Picks which facts go into the prompt: pinned first, newest few always, then the ones that share words with
 // what's being talked about, then the most recently used. Keeps the prompt small as memory grows.
-const STOP = new Set('the a an and or but to of in on at for with is are was were be it this that my me i you your his her its our their what how when where why can do does just like about from have has had will would should could not no yes so if then than'.split(' '));
-const words = (t) => new Set(String(t).toLowerCase().match(/[a-z0-9]{3,}/g)?.filter((w) => !STOP.has(w)) ?? []);
 export function pickFacts(context = '', limit = 40) {
   const facts = loadMemory().facts;
   if (facts.length <= limit) return facts.slice();
   const ctx = words(context), byNew = facts.slice().sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt));
-  const chosen = new Set(byNew.slice(0, 8).map((f) => f.id));
+  const chosen = new Set();
+  for (const f of byNew) if (f.pinned && chosen.size < Math.min(limit, 12)) chosen.add(f.id);
+  for (const f of byNew) { if (chosen.size >= Math.min(limit, 12)) break; chosen.add(f.id); }
   const scored = facts.filter((f) => !chosen.has(f.id)).map((f) => {
     let hit = 0; for (const w of words(f.text)) if (ctx.has(w)) hit++;
-    return { f, score: hit * 10 + ((f.usedAt ?? f.updatedAt ?? f.createdAt) / 1e12) };
+    return { f, score: hit * 10 + (f.pinned ? 5 : 0) + ((f.usedAt ?? f.updatedAt ?? f.createdAt) / 1e12) };
   }).sort((a, b) => b.score - a.score);
   for (const { f } of scored) { if (chosen.size >= limit) break; chosen.add(f.id); }
   return facts.filter((f) => chosen.has(f.id));
 }
 
+let touchTimer = null;
 /** Marks facts as used (they were in the prompt for a turn), so useful ones stay near the top. */
 export function touchFacts(ids) {
   const now = Date.now(), set = new Set(ids);
-  for (const f of loadMemory().facts) if (set.has(f.id)) f.usedAt = now;
+  let changed = false;
+  for (const f of loadMemory().facts) if (set.has(f.id)) { f.usedAt = now; changed = true; }
+  if (changed && !touchTimer) {
+    touchTimer = setTimeout(() => { touchTimer = null; saveMemory().catch(() => {}); }, 10_000);
+    touchTimer.unref?.();
+  }
+}
+
+/** Search across all stored facts, commitments/reminders, and recent session logs. */
+export function searchMemory(query = '', { limit = 20 } = {}) {
+  const q = String(query ?? '').trim().toLowerCase();
+  const qw = words(q);
+  const m = loadMemory();
+  const score = (text) => {
+    const low = String(text ?? '').toLowerCase();
+    if (!q) return 1;
+    let s = low.includes(q) ? 20 : 0;
+    for (const w of qw) if (low.includes(w)) s += 5;
+    return s;
+  };
+  const facts = m.facts.map((f) => ({ f, s: score(`${f.text} ${f.category ?? ''}`) }))
+    .filter((x) => x.s > 0).sort((a, b) => b.s - a.s || (b.f.updatedAt ?? b.f.createdAt) - (a.f.updatedAt ?? a.f.createdAt))
+    .slice(0, limit).map((x) => x.f);
+  const commitments = m.commitments.map((c) => ({ c, s: score(`${c.text} ${c.notes ?? ''}`) }))
+    .filter((x) => x.s > 0).sort((a, b) => b.s - a.s || (b.c.createdAt ?? 0) - (a.c.createdAt ?? 0))
+    .slice(0, limit).map((x) => x.c);
+  const snippets = [];
+  if (q && existsSync(SESSIONS)) {
+    const files = readdirSync(SESSIONS).filter((n) => n.endsWith('.json')).sort().reverse().slice(0, 12);
+    for (const name of files) {
+      if (snippets.length >= Math.min(limit, 10)) break;
+      try {
+        const sess = JSON.parse(readFileSync(path.join(SESSIONS, name), 'utf8'));
+        for (const msg of (sess.messages ?? []).slice().reverse()) {
+          const text = typeof msg.content === 'string' ? msg.content : Array.isArray(msg.content) ? msg.content.map((p) => p?.text ?? '').join(' ') : '';
+          if (score(text) > 0) {
+            snippets.push({ session: sess.id, role: msg.role, text: text.replace(/\s+/g, ' ').trim().slice(0, 260) });
+            if (snippets.length >= Math.min(limit, 10)) break;
+          }
+        }
+      } catch {}
+    }
+  }
+  return { facts, commitments, snippets };
 }
 
 export async function clearFacts() {

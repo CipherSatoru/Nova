@@ -60,6 +60,10 @@ export const NOVA_TOOL_SUMMARY = `Nova desktop tools (call via \`nova-tool <name
 - open: {"target":"https://..."|"~/path"|"<App Name>"} — open a website, file/folder, or desktop app.
 - start_focus / stop_focus: {"minutes":25,"task":"..."} / {} — start or end a distraction-aware focus block.
 - schedule_job / update_job / list_jobs: schedule or manage recurring background routines in Nova.
+- remember_fact / update_fact / forget_fact / search_memory: {"text":"...","category":"project"|"preference"|...,"pinned":true} / {"query":"..."} — save, update, remove, or search Nova's long-term memory facts, reminders, and past conversations.
+- edit_file / find_files: surgical search-and-replace code edits and recursive file discovery inside projects.
+- add_connection / remove_connection / connection_tools / use_connection: connect, inspect, and call tools on external MCP servers configured in Nova.
+- use_skill / install_skill / save_skill / forget_skill: load, install, save, or delete reusable Nova skills.
 - send_agent: {"type":"maker"|"researcher"|"organizer"|"operator","title":"...","brief":"...","returns":"files"|"answer"} — launch a background Nova agent when explicitly asked.
 - about_nova: {} — read Nova's manual before answering questions about Nova's settings, menus, or features.`;
 

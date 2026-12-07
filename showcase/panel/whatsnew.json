@@ -1,6 +1,16 @@
 {
   "updates": [
     {
+      "version": "0.5.0",
+      "date": "2026-12-04",
+      "items": [
+        { "kind": "new", "title": "Autonomous coding and memory", "text": "Surgical edit_file and find_files tools, smarter memory search and reliable subagents." },
+        { "kind": "improved", "title": "Faster Linux hands and Wayland", "text": "Compositor-native Wayland clicks, click-through overlay and faster browser reading." },
+        { "kind": "new", "title": "MCP servers, skills and keys", "text": "Add or import MCP servers, install skills and customize shortcuts right from Settings." },
+        { "kind": "fixed", "title": "Wake, Live, GNOME blur and RAM", "text": "Fixes Hey Nova wake, Live double replies, GNOME window blur, dock launch and high RAM." }
+      ]
+    },
+    {
       "version": "0.4.10",
       "date": "2026-12-03",
       "items": [

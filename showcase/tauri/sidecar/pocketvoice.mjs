@@ -14,7 +14,15 @@ export const CLOUD_VOICES = ['jane', 'alba', 'bill_boerst', 'caro_davy', 'peter_
   'daan', 'estelle', 'giovanni', 'juergen', 'lola', 'rafael'];
 
 const MAX_IN_FLIGHT = 3;
-export const DEFAULT_LOCAL_THREADS = Math.max(2, Math.min((os.cpus?.() || []).length || 4, 6));
+export const DEFAULT_LOCAL_THREADS = Math.max(2, Math.min(Math.floor(((os.cpus?.() || []).length || 4) / 2), 4));
+export const DEFAULT_LOW_MEMORY = (os.totalmem?.() ?? 0) > 0 && (os.totalmem?.() ?? 0) <= 18 * 1024 ** 3;
+const IDLE_UNLOAD_MS = 5 * 60_000;
+let warmIdleTimer = null;
+function bumpWarmIdle() {
+  if (warmIdleTimer) clearTimeout(warmIdleTimer);
+  warmIdleTimer = setTimeout(() => { warmIdleTimer = null; clearLocalCache(); }, IDLE_UNLOAD_MS);
+  warmIdleTimer.unref?.();
+}
 // Cloud streams >5x real-time: cushion the opening 280 ms against network jitter, then 160 ms slices.
 const CLOUD_FIRST_BYTES = Math.round(POCKET_RATE * 0.28) * 2;
 const CLOUD_NEXT_BYTES = Math.round(POCKET_RATE * 0.16) * 2;
@@ -116,7 +124,7 @@ export function loadWithRetry(PocketTTS, options, { tries = 8, wait = 1500, slee
 }
 
 /** Starts the one-time local model download in the background, so the first reply doesn't wait for it. */
-export async function prefetchLocal({ language = POCKET_LANGUAGES[0], voicePath = null, cacheDir, numThreads = DEFAULT_LOCAL_THREADS, lowMemory = false, importImpl = (s) => import(s), onDone = () => {}, onError = () => {} } = {}) {
+export async function prefetchLocal({ language = POCKET_LANGUAGES[0], voicePath = null, cacheDir, numThreads = DEFAULT_LOCAL_THREADS, lowMemory = DEFAULT_LOW_MEMORY, importImpl = (s) => import(s), onDone = () => {}, onError = () => {} } = {}) {
   try {
     const mod = await importImpl('pocket-tts');
     const PocketTTS = mod.PocketTTS || mod.default?.PocketTTS;
@@ -133,11 +141,12 @@ export async function prefetchLocal({ language = POCKET_LANGUAGES[0], voicePath 
 
 async function getWarmLocal(PocketTTS, options) {
   const k = sessionKey(options);
+  bumpWarmIdle();
   if (warmSession && warmSession.key === k) return warmSession.promise;
   clearLocalCache();
   const entry = { key: k, tts: null, promise: null };
   entry.promise = loadWithRetry(PocketTTS, options).then((tts) => {
-    if (warmSession === entry) entry.tts = tts;
+    if (warmSession === entry) { entry.tts = tts; bumpWarmIdle(); }
     else try { tts?.close?.(); } catch {}
     return tts;
   }, (e) => {

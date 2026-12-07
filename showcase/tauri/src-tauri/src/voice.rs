@@ -11,12 +11,15 @@ static SUMMON_ID: AtomicU32 = AtomicU32::new(0);
 /// Id of the registered "ask about an area" hotkey.
 static SNAP_ID: AtomicU32 = AtomicU32::new(0);
 static LIST_ID: AtomicU32 = AtomicU32::new(0);
+static ASK_ID: AtomicU32 = AtomicU32::new(0);
+static TALK_ID: AtomicU32 = AtomicU32::new(0);
+static PANEL_ID: AtomicU32 = AtomicU32::new(0);
 /// Id of the Esc hotkey, held only while Nova is on screen (0 when it isn't).
 static ESC_ID: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    // The hotkey manager must live on the main thread; it also owns the current show/hide hotkey.
-    static HOTKEYS: RefCell<Option<(global_hotkey::GlobalHotKeyManager, [Option<global_hotkey::hotkey::HotKey>; 3])>> = const { RefCell::new(None) };
+    // The hotkey manager must live on the main thread; it owns all 6 customizable global hotkeys.
+    static HOTKEYS: RefCell<Option<(global_hotkey::GlobalHotKeyManager, [Option<global_hotkey::hotkey::HotKey>; 6])>> = const { RefCell::new(None) };
     // The overlays that have Nova (or its card, or its ask field) on screen right now.
     static ESC_UP: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
 }
@@ -125,7 +128,7 @@ fn cancel_voice(app: &AppHandle) {
 pub(crate) fn init_hotkeys(app: &AppHandle) {
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
     match GlobalHotKeyManager::new() {
-        Ok(m) => HOTKEYS.with(|h| *h.borrow_mut() = Some((m, [None, None, None]))),
+        Ok(m) => HOTKEYS.with(|h| *h.borrow_mut() = Some((m, [None; 6]))),
         Err(e) => return eprintln!("hotkeys unavailable: {e}"),
     }
     let app = app.clone();
@@ -133,9 +136,12 @@ pub(crate) fn init_hotkeys(app: &AppHandle) {
         if e.state() != HotKeyState::Pressed {
             return;
         }
-        let summon = e.id() == SUMMON_ID.load(Ordering::Relaxed);
-        let snap = e.id() == SNAP_ID.load(Ordering::Relaxed);
-        let list = e.id() == LIST_ID.load(Ordering::Relaxed);
+        let summon = e.id() != 0 && e.id() == SUMMON_ID.load(Ordering::Relaxed);
+        let snap = e.id() != 0 && e.id() == SNAP_ID.load(Ordering::Relaxed);
+        let list = e.id() != 0 && e.id() == LIST_ID.load(Ordering::Relaxed);
+        let ask = e.id() != 0 && e.id() == ASK_ID.load(Ordering::Relaxed);
+        let talk = e.id() != 0 && e.id() == TALK_ID.load(Ordering::Relaxed);
+        let panel = e.id() != 0 && e.id() == PANEL_ID.load(Ordering::Relaxed);
         let esc = e.id() != 0 && e.id() == ESC_ID.load(Ordering::Relaxed);
         if esc {
             // The panel has the keyboard: Esc closes it, as it would without this hotkey.
@@ -150,17 +156,25 @@ pub(crate) fn init_hotkeys(app: &AppHandle) {
             });
             return;
         }
-        if !summon && !snap && !list {
+        if !summon && !snap && !list && !ask && !talk && !panel {
             return;
         }
         let app2 = app.clone();
         let _ = app.run_on_main_thread(move || {
-            // Both shortcuts share modifiers with the talk chord; that press wasn't a request to talk.
-            cancel_voice(&app2);
+            // Shortcuts can share modifiers with the talk chord; that press wasn't a hold-to-talk.
+            if !talk {
+                cancel_voice(&app2);
+            }
             if summon {
                 to_overlays(&app2, &json!({ "kind": "summon" }));
             } else if list {
                 to_sidecar(&app2, &json!({ "type": "show_list" }));
+            } else if ask {
+                to_sidecar(&app2, &json!({ "type": "cli", "action": "ask" }));
+            } else if talk {
+                to_sidecar(&app2, &json!({ "type": "cli", "action": "talk" }));
+            } else if panel {
+                show_panel(&app2, None, false);
             } else {
                 to_sidecar(&app2, &json!({ "type": "snap" }));
             }
@@ -168,12 +182,23 @@ pub(crate) fn init_hotkeys(app: &AppHandle) {
     }));
 }
 
-/// Swaps one global shortcut (0 = show/hide, 1 = ask about an area, 2 = show the list). On failure (bad format, or
-/// another app owns it) the old one stays.
+/// Swaps one global shortcut (0 = summon, 1 = snap, 2 = list, 3 = ask, 4 = talk, 5 = panel). Empty string clears it.
 pub(crate) fn set_hotkey(slot: usize, accel: &str) -> Result<(), String> {
     use global_hotkey::hotkey::HotKey;
+    let id_slot = [&SUMMON_ID, &SNAP_ID, &LIST_ID, &ASK_ID, &TALK_ID, &PANEL_ID][slot];
+    if accel.trim().is_empty() {
+        HOTKEYS.with(|h| {
+            let mut h = h.borrow_mut();
+            if let Some((manager, keys)) = h.as_mut() {
+                if let Some(old) = keys[slot].take() {
+                    let _ = manager.unregister(old);
+                }
+            }
+        });
+        id_slot.store(0, Ordering::Relaxed);
+        return Ok(());
+    }
     let new: HotKey = accel.parse().map_err(|e| format!("{e}"))?;
-    let id_slot = [&SUMMON_ID, &SNAP_ID, &LIST_ID][slot];
     HOTKEYS.with(|h| {
         let mut h = h.borrow_mut();
         let Some((manager, keys)) = h.as_mut() else { return Err("hotkeys unavailable".to_string()) };
@@ -182,7 +207,7 @@ pub(crate) fn set_hotkey(slot: usize, accel: &str) -> Result<(), String> {
             return Ok(());
         }
         if keys.iter().enumerate().any(|(i, k)| i != slot && k.map(|c| c.id()) == Some(new.id())) {
-            return Err("already used by the other Nova shortcut".to_string());
+            return Err("already used by another Nova shortcut".to_string());
         }
         if let Some(old) = current {
             let _ = manager.unregister(old);
@@ -265,6 +290,8 @@ fn live_line(msg: &Value) -> Option<Value> {
         Some("highlight") => Some(json!({ "type": "highlight", "area": msg.get("area") })),
         // The Mac is going to sleep: the sidecar hangs up an open Live call.
         Some("sleep") => Some(json!({ "type": "system_sleep" })),
+        // Wake word readiness/missing-model notification from nova-voice.
+        Some("wake_status") => Some(json!({ "type": "wake_status", "ready": msg.get("ready"), "reason": msg.get("reason") })),
         _ => None,
     }
 }

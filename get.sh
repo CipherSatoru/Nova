@@ -162,6 +162,7 @@ Name=Nova
 Comment=AI desktop companion
 Exec="$dir/nova" %U
 Icon=nova
+StartupWMClass=nova
 Terminal=false
 Categories=Utility;
 EOF
@@ -205,6 +206,8 @@ Type=Application
 Name=Nova
 Comment=AI desktop companion
 Exec="$bin" %U
+Icon=nova
+StartupWMClass=nova
 Terminal=false
 Categories=Utility;
 EOF

@@ -26,7 +26,8 @@ export const DRAW_HOLD_MS = 5000;
 // reply plays stops it before Gemini's `interrupted` arrives. A guess: needs a real-mic calibration pass by Eric (echo
 // cancellation leaves some of her own voice in; too low and she cuts herself off, too high and she talks over him).
 export const CUT_IN = { rms: 0.04, holdMs: 150 };
-const ECHO_TAIL_MS = 600; // half duplex: how long after her voice ends the mic stays closed (the room's echo)
+const ECHO_TAIL_MS = 950; // half duplex: how long after her voice ends the mic stays closed (room + audio pipeline echo)
+const OUTPUT_LEAD_MS = 320; // initial WebAudio/PipeWire/paplay playback cushion before first PCM reaches speakers
 // After a hang-up the wake word waits until her voice sent so far has had time to play, plus this long, so her goodbye
 // ("Very good, Nova signing off") can't open a new call.
 export const WAKE_SETTLE_MS = 1000;
@@ -50,7 +51,7 @@ const frameLevel = (data) => {
  * the tools and what they returned), for the memory pass Classic runs when a conversation ends; only when he said
  * enough (MIN_LEARN_CHARS), and never when the app quits.
  */
-export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, now = Date.now, halfDuplex = false }) {
+export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, onHeard = () => {}, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, now = Date.now, halfDuplex = false }) {
   let brain = null, call = 0, capturing = false, opening = false;
   let ready = false, pending = []; // ready: the call is up; pending: crops waiting for it
   let turn = null; // her reply on screen: { shown, speech }
@@ -121,7 +122,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         if (e.id === cutId) return;
         for (const [id, h] of [...held]) if (h.answered) release(id, true);
         speechId = e.id;
-        playEnd = Math.max(playEnd, now()) + (Buffer.byteLength(e.pcm ?? '', 'base64') / 2 / (e.rate || 24000)) * 1000;
+        playEnd = Math.max(playEnd, now() + (halfDuplex ? OUTPUT_LEAD_MS : 0)) + (Buffer.byteLength(e.pcm ?? '', 'base64') / 2 / (e.rate || 24000)) * 1000;
         if (turn) turn.speech ??= e.id;
         ui({ kind: 'speech', id: e.id, rate: e.rate, pcm: e.pcm });
         return;
@@ -141,12 +142,24 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       case 'caption':
         words[e.who === 'user' ? 'user' : 'nova'].text = e.text;
         if (e.done) turnDone(e.who === 'user' ? 'user' : 'nova');
-        if (e.who === 'user') stats.heard = Math.max(stats.heard, e.text.length);
-        if (e.who === 'user') { if (!e.done) ui({ kind: 'live', heard: e.text }); return; }
+        if (e.who === 'user') {
+          stats.heard = Math.max(stats.heard, e.text.length);
+          if (e.text?.trim()) onHeard(e.text.trim());
+          if (!e.done) ui({ kind: 'live', heard: e.text });
+          return;
+        }
         startTurn();
         if (e.text.length > turn.shown.length && e.text.startsWith(turn.shown)) {
           ui({ kind: 'agent', e: { type: 'text', text: e.text.slice(turn.shown.length) } });
           turn.shown = e.text;
+        } else if (e.text && e.text !== turn.shown) {
+          let k = 0;
+          const lim = Math.min(e.text.length, turn.shown.length);
+          while (k < lim && e.text[k] === turn.shown[k]) k++;
+          if (e.text.length > turn.shown.length && k >= Math.floor(turn.shown.length * 0.6)) {
+            ui({ kind: 'agent', e: { type: 'text', text: e.text.slice(turn.shown.length) } });
+            turn.shown = e.text;
+          }
         }
         if (e.done) endTurn();
         return;

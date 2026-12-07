@@ -85,9 +85,9 @@ export function transcript(messages, name = 'User', clean = (t) => t) {
   return lines.join('\n');
 }
 
-const FACT_RULES = (name) => `Facts are lasting things about ${name} worth knowing in every future conversation: who they are and what they do, their projects, goals, channels, apps and tools, the people they mention (and who those are), their preferences and how they like to work.
-- Only what ${name} said themselves or clearly showed. Nothing guessed, nothing the assistant said or did.
-- Not small talk, passing moods, questions they asked, one-off tasks, or anything tied to a date or time (reminders and commitments are kept elsewhere).
+const FACT_RULES = (name) => `Facts are lasting things about ${name} worth knowing in every future conversation: who they are and what they do, their ongoing projects, codebases, repo paths, OS/dev environment, tech stack, goals, channels, apps and tools, the people they mention (and who those are), key technical/workflow decisions, and their preferences for how they like to work.
+- Capture concrete durable details ${name} shared or confirmed (project names, paths, preferred languages/frameworks, recurring routines, constraints). Never guess or invent.
+- Not small talk, passing moods, one-off transient questions, or scheduled reminders (reminders and commitments are kept elsewhere).
 - Never secrets: no passwords, keys, codes, card, bank or account numbers.
 - Skip anything ${name} asked to forget or said was wrong.
 - One short sentence each, naming ${name}, under 200 characters.

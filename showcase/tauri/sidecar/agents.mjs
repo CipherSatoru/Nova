@@ -20,7 +20,7 @@ const returnsOf = (a) => (RETURNS.includes(a?.returns) ? a.returns : DEFAULT_RET
 // Every type works with files, commands and the web; the screen and the user's lists stay the chat's. The operator is
 // the exception: a long task in other apps, handed over from a Live call, with the chat's own screen tools (their
 // allowActions and Allow prompts come with them, through agentrun.mjs) and nothing else.
-const WORK_TOOLS = ['read_file', 'list_files', 'search_files', 'write_file', 'run_command', 'web_search', 'web_fetch'];
+const WORK_TOOLS = ['read_file', 'list_files', 'find_files', 'search_files', 'edit_file', 'write_file', 'run_command', 'web_search', 'web_fetch', 'search_memory', 'remember_fact', 'use_skill'];
 export const OPERATOR_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'open'];
 export const TYPE_TOOLS = { maker: WORK_TOOLS, researcher: WORK_TOOLS, organizer: WORK_TOOLS, operator: OPERATOR_TOOLS };
 export const SCREEN_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'draw', 'open', 'see_photo',
@@ -217,7 +217,7 @@ export function checkFinish(args, { dir, deliverTo = null, returns = 'files' } =
 export function agentSystem(type, { dir, userName = 'the user', deliverTo = null, returns = DEFAULT_RETURNS[type] ?? 'files', now = new Date() } = {}) {
   const answer = returns === 'answer';
   const how = {
-    maker: 'You make things: documents, web pages, pictures (SVG), code, spreadsheets (CSV) and slides (one HTML file). Make the real, finished thing, never a plan or a placeholder. A web page is one self-contained index.html (CSS and JS inside it, no build step) unless the brief asks for more. Read your files back and check them before you finish.',
+    maker: 'You are an autonomous software engineer and builder. You build real, production-quality code, apps, scripts, documents, web pages, SVGs, spreadsheets and slides. Always read existing code first (find_files/search_files/read_file), make surgical edits with edit_file (use write_file for brand-new files), run builds and tests with run_command to verify everything works, and fix any errors before finishing. Never hand back a stub, placeholder, or untested code.',
     researcher: answer
       ? 'You find things out. Search the web and read pages, then finish with the answer in report: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.'
       : 'You find things out. Search the web and read pages, then write the answer to files/notes.md: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.',
@@ -243,8 +243,8 @@ Today is ${now.toDateString()}.`;
 }
 
 // ---------- the manager ----------
-const LIMITS = { running: 3, local: 1, workMs: 30 * 60_000, turns: 80, beatMs: 60_000, stuckMs: 3 * 60_000, killMs: 3000 };
-const GLYPH = { act_in_app: 'gear', read_window: 'eye', take_screenshot: 'eye', list_windows: 'eye', write_file: 'pen', web_fetch: 'lens', web_search: 'lens', run_command: 'gear', read_file: 'eye', list_files: 'eye', search_files: 'eye' };
+const LIMITS = { running: 3, local: 1, workMs: 30 * 60_000, turns: 120, beatMs: 60_000, stuckMs: 3 * 60_000, killMs: 3000 };
+const GLYPH = { act_in_app: 'gear', read_window: 'eye', take_screenshot: 'eye', list_windows: 'eye', write_file: 'pen', edit_file: 'pen', find_files: 'eye', web_fetch: 'lens', web_search: 'lens', run_command: 'gear', read_file: 'eye', list_files: 'eye', search_files: 'eye', search_memory: 'lens', remember_fact: 'pen', use_skill: 'gear' };
 const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const one = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const exists = (p) => fs.promises.stat(p).then(() => true, () => false);

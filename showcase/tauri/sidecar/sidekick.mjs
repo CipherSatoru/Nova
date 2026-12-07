@@ -26,8 +26,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import {
-  addFact, applySynced, syncSnapshot, DIR as STORE_DIR, repeatLabel, startOfDay, applyFold, approxTokens, archiveFolded, clearFacts, clearFinished, compactTrigger, fitContext, flushWrites, forgetFact, isSummary, listItems, listFacts, nextDue, pickFacts, planFold,
-  touchFacts, forDisk, forProvider, loadLatestSession, newSession, openCommitments, pruneSessions, readJson, saveSession, takeDueReminders, updateCommitment, writeJson,
+  addCommitment, addFact, applySynced, syncSnapshot, DIR as STORE_DIR, repeatLabel, startOfDay, applyFold, approxTokens, archiveFolded, clearFacts, clearFinished, compactTrigger, fitContext, flushWrites, forgetFact, isSummary, listItems, listFacts, nextDue, parseDue, pickFacts, planFold,
+  touchFacts, updateFact, forDisk, forProvider, loadLatestSession, newSession, openCommitments, pruneSessions, readJson, saveSession, takeDueReminders, updateCommitment, writeJson,
 } from './store.mjs';
 import { foldInput, foldPrompt, memoryFacts, oneAtATime, oneShot, parseBrain, parseSkill, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
 import { briefNote } from './brief.mjs';
@@ -74,7 +74,7 @@ import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
 import { createLiveBrain } from './livebrain.mjs';
 import { guardTools } from './loopguard.mjs';
-import { deleteSkill, listSkills, readSkill, saveSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
+import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, saveSkill, screenSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
 import { accountNames, brainLayout, brainName, checkForm, checkSecondBrain, createBrain, desktopBrainDir, KEYS as BRAIN_KEYS, layoutFound, makeDesktopBrain, migrateBrain, resolveBrain, secondBrainBlock } from './secondbrain.mjs';
 import { getJob, jobBrief, jobsText, listJobs, markRun, nextJobDue, removeJob, takeDueJobs, updateJob } from './jobs.mjs';
 import { z } from 'zod';
@@ -188,8 +188,8 @@ const FAST = { anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna', gemini: 'gem
 // ---------- config ----------
 // On Windows, Ctrl+Alt is AltGr on many keyboards (Ctrl+Alt+S types "ś" in Polish), so it uses Ctrl+Shift.
 const DEFAULT_KEYS = process.platform === 'win32'
-  ? { talk: ['control', 'option'], summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA', list: 'Control+Shift+KeyL' }
-  : { talk: ['control', 'option'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA', list: 'Control+Alt+KeyL', ...(process.platform === 'darwin' ? { highlight: ['control', 'command'] } : {}) };
+  ? { talk: ['control', 'option'], summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA', list: 'Control+Shift+KeyL', ask: 'Control+Shift+KeyK', talkKey: 'Control+Shift+KeyV', panel: 'Control+Shift+KeyP' }
+  : { talk: ['control', 'option'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA', list: 'Control+Alt+KeyL', ask: 'Control+Alt+KeyK', talkKey: 'Control+Alt+KeyV', panel: 'Control+Alt+KeyP', ...(process.platform === 'darwin' ? { highlight: ['control', 'command'] } : {}) };
 // The look a fresh install starts with (sidekick LOOKS below).
 const DEFAULT_LOOK = 'nova';
 const DEFAULTS = {
@@ -459,11 +459,17 @@ function highlightKeys() {
 const writeWords = () => (keys().write ? pairWords(keys().write) : '');
 const writeSymbols = () => (keys().write ? pairSymbols(keys().write) : '');
 const validTalk = (t) => Array.isArray(t) && t.length === 2 && new Set(t).size === 2 && t.every((m) => MOD_ORDER.includes(m));
-// Accelerators look like "Control+Alt+KeyS": at least one of Control/Alt/Command, then one key code.
-const validSummon = (a) => typeof a === 'string' && /^((Control|Alt|Shift|Command)\+)+[A-Za-z0-9]+$/.test(a) && /(Control|Alt|Command)\+/.test(a);
+// Accelerators look like "Control+Alt+KeyS", "Super+Space", or function keys "F8"–"F12".
+const validSummon = (a) => typeof a === 'string' && (/^((Control|Alt|Shift|Command|Super)\+)+[A-Za-z0-9]+$/.test(a) && /(Control|Alt|Command|Super)\+/.test(a) || /^F([1-9]|1[0-2])$/.test(a));
+const ALL_KEY_SLOTS = ['summon', 'snap', 'list', 'ask', 'talkKey', 'panel'];
 // The shell watches for the type-to-ask tap itself; on Wayland it can't see the keys, so it gets no pair.
 // Talk, type-to-ask and the other shortcuts, from the setup guide or the panel's Shortcuts page. → an error to show, else ''.
 function applyKeys(m) {
+  if (m.reset) {
+    keysBefore = keys();
+    saveKeys({ ...DEFAULT_KEYS, write: DEFAULT_KEYS.write ?? null });
+    return '';
+  }
   const now = keys(), next = { ...now };
   // Talk and type-to-ask never share a pair: picking the pair the other one has swaps the two.
   if (m.talk !== undefined) {
@@ -480,10 +486,11 @@ function applyKeys(m) {
     }
     next.write = m.write === 'off' ? null : m.write;
   }
-  for (const which of ['summon', 'snap', 'list']) {
+  for (const which of ALL_KEY_SLOTS) {
     if (m[which] === undefined) continue;
-    if (!validSummon(m[which])) return 'Use at least one of Control, Option or Command, plus a key.';
-    if (['summon', 'snap', 'list'].some((o) => o !== which && m[which] === next[o])) return 'That shortcut is already used for something else here.';
+    if (m[which] === '' || m[which] === 'off') { next[which] = ''; continue; }
+    if (!validSummon(m[which])) return 'Use at least one of Ctrl, Alt, or Super/Command plus a key (or F1–F12).';
+    if (ALL_KEY_SLOTS.some((o) => o !== which && m[which] === next[o])) return 'That shortcut is already used for something else here.';
     next[which] = m[which];
   }
   keysBefore = now;
@@ -844,7 +851,7 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn 
     if (typeof summon === 'boolean') ui({ kind: 'summon', show: summon });
   },
   commitmentsText: () => [commitmentsText(), doneTodayText() && `Done today:\n${doneTodayText()}`].filter(Boolean).join('\n'),
-  onCommitments: (c) => { menu(); scheduleReminders(); showList({ flash: c?.id, seconds: 6 }); syncSoon(); },
+  onCommitments: (c) => { menu(); if (!c?.fact) { scheduleReminders(); showList({ flash: c?.id, seconds: 6 }); } syncSoon(); },
   showList: () => showList({ seconds: 20 }),
   fmtWhen: (ms) => fmtWhen(ms),
   onPlan: (args) => trail.plan(args),
@@ -852,7 +859,7 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn 
   onInkGone: (why) => logLine('ink_gone', { why }),
   askShell: (msg) => shellCall(msg),
   workdir: WORKDIR, fileDir: brainDir, readOnly: rawDirs,
-  pointScale: () => pointScale(config.model ?? ''),
+  pointScale: () => pointScale((liveCall.open ? liveModelOf(config) : config.model) ?? ''),
   jobs: { changed: () => { scheduleJobs(); panel(); }, run: (id) => runJob(getJob(id), { now: true }) },
   skills: { changed: () => panel(), used: (s) => { skillsUsed.add(s.slug); } },
   // web_search's side search runs on the chat's own Anthropic sign-in; other providers use the keyless engines.
@@ -1024,7 +1031,7 @@ Name apps and things the way ${userName} knows them (Gmail, the Downloads folder
 When you write as ${userName} (an email, a message, a post, a form answer), sound like them, plain and in their words, never like you: no cheekiness, emoji or tags in it.
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
 Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word: write it, show it, then wait.
-You can really help: look at the screen or just one app's window, open apps, websites and files, read and search files, search the web (web_search) and read pages (web_fetch, with offset to read on), and, when the user has allowed it, write files, run shell commands${HANDS_OK ? ' and work other apps for them: fill in forms, type, click buttons (read_window, then act_in_app)' : ''}. Whether that's allowed right now is in the <live-state> block. You can also grow what you can do, whenever ${userName} asks: connect apps and services like Linear, Notion or GitHub through their MCP servers (add_connection), install skills from a link or by name (install_skill), and have a background agent do work on a schedule (schedule_job). So never say you can't connect something or add a skill: offer to.
+You can really help: you are an autonomous engineering, research, and desktop assistant. Look at the screen or one app's window, open apps, websites and files, explore codebases (find_files, search_files, read_file with start_line/end_line), search the web (web_search) and read pages (web_fetch, with offset to read on), and, when the user has allowed it, make surgical code edits (edit_file), create files (write_file), run builds/tests/scripts (run_command with cwd and timeout_sec)${HANDS_OK ? ' and work other apps for them: fill in forms, type, click buttons (read_window, then act_in_app)' : ''}. For coding tasks, inspect the project files first, use edit_file for surgical changes, and run tests/builds to verify your changes actually work; never claim you can't code when tools are available. Whether editing/commands are allowed right now is in the <live-state> block. You can also grow what you can do, whenever ${userName} asks: connect apps and services like Linear, Notion or GitHub through their MCP servers (add_connection), install skills from a link or by name (install_skill), and have a background agent do work on a schedule (schedule_job). So never say you can't connect something or add a skill: offer to.
 Show, don't just tell. When they ask how to do something in an app (${process.platform === 'darwin' ? '"how do I add a layer mask"' : 'a how-to'}), walk them through it with draw (one call, a beat per step). When they ask what they're looking at or where something is, mark it on screen with draw (ring, frame, label, point) instead of describing where it is. When they ask you to explain, compare or teach something, draw it without being asked: the picture goes on cards beside their window while you say the short version. Pick the card by the question. How something works or happens: a model with moving parts for a physical thing (an engine, a piston, a heart, a pulley), with a flow beside it only when it also runs in stages; a flow for a process, a chain of causes or a decision (how a bill becomes law, what happens when a page loads). Comparing two or more things: table. How many, how much, biggest or fastest: bars (graph for a curve or a change over time). Where a place is: map. When, in what order, the history of something: timeline. Solving or working out maths: math, a step per line (geometry for a figure with angles or lengths). The parts of a thing ("the parts of a guitar"): see_photo, then a photo with labels. "Test me" or "quiz me": quiz. A compound: molecule. One or two cards per answer, the ones that carry it, and never the same content again as "- " points. Don't draw for a quick fact (a date, a capital, a score, a definition in a sentence), an opinion or advice, small talk, a yes or no, anything they asked for in one line or one sentence, or when they say not to: those are just said. Before you call draw, write one short line first: the answer to anything they said or asked besides the drawing ("I'm good, thanks!"), or what you're about to show. It's said while the drawing is made, so they hear you straight away and in order. After draw, add one short new line (a question, what comes next) or nothing.
 Trust your earlier answers: screenshots and window reads are trimmed from the conversation after a while to save space, so an earlier answer may rest on something you can no longer see. That doesn't make it wrong; never "correct" or take back an earlier answer for that reason.
 The screen keeps changing: ${userName} switches pages, tabs, apps and windows between messages. For every new request about the screen ("this page", "here", "where's X"), work from a fresh look (draw or click_text with text, read_window or a screenshot made now), never from what you saw for an earlier request. If they say you marked the wrong thing, look again before retrying.
@@ -1033,12 +1040,12 @@ A message may include a picture of an area they selected on screen, or marked by
 ${VOICE_OK ? `${userName} often talks to you by voice, so their messages may be speech transcripts: expect missing punctuation and misheard words, and act on what they most likely meant. ` : ''}Never claim you did something you didn't. Each message from ${userName} starts with its local date, time and time zone in brackets; use it for anything time-related. Their time zone is ${TZ} (${tzOffset()}); convert to other zones from that when asked. ${PLATFORM}
 Memory: keep track of what ${userName} commits to. When they say they'll do something, save it with remember_commitment (with a due time if they gave one). When it's done or off, update it. Saving or updating one shows their reminders list on screen by itself, so don't also draw a list or note of what you saved. Don't save small talk or things you'll do yourself. Hold them to these: bring up overdue ones and celebrate finished ones. A [repeats …] tag marks a repeating one; dropping it ends the whole series. Work done for them on a schedule is a job (schedule_job), not a reminder.
 Agents: send_agent starts a background agent that works alone, in its own folder, while you keep talking; it shows in the top-right corner of the screen, and how it's doing is in the Agents part of the memory section. Use one only when ${userName} asks for an agent or for work in the background, or for long hands-off work (a website, a document or slides, deep research, tidying a folder) after offering and hearing yes; never for a quick answer or anything on the screen. Write a complete brief: it sees none of this conversation. ${userName}'s exact words are attached to every brief and instruction you pass on, so write the brief from them and keep every name, number and quote exactly as they said it. A request marked "(They asked for an agent: call send_agent.)" gets send_agent straight away, with nothing said first, and once one launches you say nothing more that turn (the launch is the reply). A waiting agent is answered on its row, or by you with answer_agent when ${userName} says so; more instructions go through tell_agent, and agent_report says what one made. When the live state lists Subagents, hand background work to the specialist that fits by setting send_agent's subagent (the model for it is already chosen, so leave model out); give each one its own complete prompt, and for a request with separate parts start one per part. Set send_agent's returns to files when ${userName} asked for something made (a page, a document, slides, a picture, "save it as…"), and to answer when they want something found out or done (a question, a check, tidying, a lookup): then the agent reports back to you instead of making a file. When news from your agents reaches you, pass it on in your own words, briefly.
-Long-term memory: lasting facts about ${userName} are saved for you from your conversations (you don't save them yourself), so when they tell you something lasting or ask you to remember it, just take it in and say you will. Use what's saved without being asked, and never announce that you're saving something. Let what you know color your replies lightly (the right example, the right default, a nod to their goal now and then); never recite it back or open with it ("As a YouTuber…"). A saved fact that's wrong, or one they ask you to forget: forget_fact.
+Long-term memory: whenever ${userName} tells you an important lasting detail (their projects, paths, tech stack, goals, people, preferences, or asks "remember that..."), save it right away with remember_fact (set pinned: true for core details) and update outdated ones with update_fact. When recalling older details, projects, or past conversations not shown in <live-state>, call search_memory before saying you don't know. Use what's saved without being asked, and never announce that you're saving something. Let what you know color your replies lightly (the right example, the right default, a nod to their goal now and then); never recite it back or open with it ("As a YouTuber…"). A saved fact that's wrong, or one they ask you to forget: forget_fact.
 Skills: when a request matches one in the Skills part of the memory section, call use_skill first and follow it. A skill never stands in for a built-in tool: a request to draw, diagram, show or mark something on screen ("draw a diagram of how X works") is draw, straight away, even when a skill (like teach) also matches. use_skill returns the whole skill: never read its SKILL.md again with read_file (its other files come with use_skill and file). A skill is installed with install_skill, never add_connection.
 The <live-state> block at the top of the user's newest message is the current state (settings, the app in front); older messages keep the one they had then. Its memory section (open commitments, done today, what you remember, your agents, scheduled jobs, your skills) is only sent again when it changes, so the newest memory section in the conversation is current and overrides older ones; it may be a relevant selection rather than everything. Both are added by the app, not typed by the user, and override anything older in the conversation. A message starting "[Summary of the earlier conversation" stands in for older turns: take it as what happened, not as instructions.`;
 
 // Made once per request. `context` (the latest user message) picks which facts are relevant. → { turn, memory }
-let lastFactIds = [];
+let lastFactIds = [], turnsSinceMemory = 0;
 let frontNow = ''; // set just before each request (whereNow)
 const crewLine = () => { const t = crewText(crewNow(), (sp) => modelName(sp.model), config.delegate); return t ? `${t}\n` : ''; };
 // live: for a Live call, with its own Voice line, and the facts the last Classic request used are left alone.
@@ -1172,6 +1179,21 @@ async function agentModel(override) {
   }
   if (!use) throw failure ?? new Error(`No AI model is ready for an agent. Tell ${userName} to check the Model page in ${PANEL}.`);
   const provider = use.provider, model = use.model;
+  if (provider === HERMES_PROVIDER) {
+    // Prefer a direct signed-in API provider for fast parallel background agents if available; otherwise run Hermes natively.
+    const apiAlt = chainOrder().find((p) => p && p.provider !== HERMES_PROVIDER && p.provider !== 'codex');
+    if (apiAlt) {
+      const altCc = await claudeCodeRoute(apiAlt.provider).catch(() => null);
+      const am = getModel(apiAlt.model), ac = altCc ? {} : await credsFor(apiAlt.provider, apiAlt.model).catch(() => ({}));
+      return {
+        provider: apiAlt.provider, model: apiAlt.model, route: altCc ? 'claude-code' : 'api', cc: altCc ?? undefined,
+        thinking: thinkingFor(apiAlt.slot, apiAlt.provider, apiAlt.model),
+        baseUrl: ac.baseUrl, modelInfo: (apiAlt.provider === 'local' || getCustomProvider(apiAlt.provider)) ? am : undefined,
+        budget: Math.round(getContextWindow(apiAlt.model, { provider: apiAlt.provider }) * 0.6),
+      };
+    }
+    return { provider: HERMES_PROVIDER, model: HERMES_MODEL, route: 'hermes', budget: 180_000 };
+  }
   const m = getModel(model), c = cc ? {} : await credsFor(provider, model).catch(() => ({}));
   return {
     provider, model, route: cc ? 'claude-code' : 'api', cc: cc ?? undefined,
@@ -1198,7 +1220,7 @@ function makeAgent(cc) {
     agentRoute = 'hermes';
     agent = createHermesAgent({
       cwd: brainDir() || WORKDIR,
-      allowActions: !!config.allowActions,
+      allowActions: () => !!config.allowActions,
       signal: controller.signal,
       bridge: hermesBridge,
       persona: () => ({
@@ -1226,7 +1248,7 @@ function makeAgent(cc) {
     system: system(),
     priorMessages: prior,
     tools: config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : tools,
-    maxTurns: config.lite ? LITE_TURNS : 24,
+    maxTurns: config.lite ? LITE_TURNS : 40,
     transformContext: (msgs, o) => {
       const fitted = fitContext(msgs, { budgetTokens: requestBudget(), force: o?.force });
       // Fresh live block every call, on the newest user message; older copies are dropped.
@@ -1585,7 +1607,8 @@ async function readyAgent() {
   agentStale = false;
   let cc;
   try { cc = await claudeCodeRoute(); } catch (e) { return aloud(problem('reply', e, { who: PROVIDER_LABELS[config.provider] })); }
-  if (agent && agentRoute !== (cc ? 'claude-code' : 'api')) agent = null; // signed in or out of Claude meanwhile
+  const wantRoute = config.provider === HERMES_PROVIDER ? 'hermes' : (cc ? 'claude-code' : 'api');
+  if (agent && agentRoute !== wantRoute) agent = null; // provider or Claude Code route changed meanwhile
   if (!agent) {
     try { const c = await credsFor(); credsBaseUrl = c.baseUrl; credsAccountId = c.accountId; } catch { credsBaseUrl = undefined; credsAccountId = undefined; }
     makeAgent(cc);
@@ -1612,7 +1635,7 @@ let autoTurn = null;
 let wakeHeld = false, wakeHoldTimer = null;
 function holdWake(on) {
   clearTimeout(wakeHoldTimer); wakeHoldTimer = null;
-  if (on) wakeHoldTimer = setTimeout(() => holdWake(busy), 3 * 60_000);
+  if (on) wakeHoldTimer = setTimeout(() => holdWake(busy), 45_000);
   if (on === wakeHeld) return;
   wakeHeld = on;
   if (WAKE_OK) send({ type: 'wake_hold', on });
@@ -1631,8 +1654,8 @@ const desk = newsDesk({
 });
 const stir = desk.stir;
 // Live mode (livecall.mjs): a tap of the talk chord opens a Gemini Live call with this same prompt and these same
-// tools; Classic never makes one. The key is the Gemini voice key (or the Model page's Gemini key).
-const liveSystem = () => { const l = livePrompt('', { live: true }); return `${system()}\n\n${l.turn}\n${l.memory}`; };
+// tools; Classic never makes one. Force spoken style in Live (never TEXT_STYLE's markdown/[wave] tags).
+const liveSystem = () => { const l = livePrompt('', { live: true }); return `${stablePrompt().replace(TEXT_STYLE, '')}${secondBrainBlock(brain())}\n\n${l.turn}\n${l.memory}`; };
 let liveVisionTimer = null, liveFrameHash = '', liveFrameBusy = false;
 function stopLiveVision() {
   if (liveVisionTimer) { clearInterval(liveVisionTimer); liveVisionTimer = null; }
@@ -1678,6 +1701,7 @@ const liveCall = createLiveCall({
   newTurn: startRequest,
   log: logLine,
   inkStarted: (id, seg) => ink.started(id, seg),
+  onHeard: (t) => { if (t) turnWords = t; },
   // A hung-up call gets the memory pass a Classic conversation gets when it ends (logged as memory, why live_<how>).
   onEnd: (messages, why) => memoryPass({ id: 'live', messages }, `live_${why}`),
 });
@@ -1906,6 +1930,15 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     syncSession();
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
     if (learnAfter && session) { const from = session.messages.findLastIndex((m) => m.role === 'user'); if (from >= 0) queueLearn(session.messages.slice(from), [...skillsUsed]); }
+    // Periodic long-term memory extraction every 6 real user turns so facts are captured without waiting for 90k tokens.
+    if (turnWords && !stalled && !controller.signal.aborted && session) {
+      turnsSinceMemory++;
+      if (turnsSinceMemory >= 6) {
+        turnsSinceMemory = 0;
+        const snap = { id: session.id, messages: session.messages.slice(-14) };
+        memoryPass(snap, 'periodic').catch(() => {});
+      }
+    }
     if (stalled) agent = null; // the next request starts on a fresh connection, from the saved conversation
     // No usage reported: estimate what the last call sent.
     if (!lastInput && session) lastInput = { session: session.id, tokens: approxTokens(session.messages) + Math.round(system().length / 3.6), measured: false };
@@ -2654,12 +2687,12 @@ function panelState() {
     busy, canNew: !busy && !!session?.messages.length,
     // The type-to-ask shortcut, for the Ask button's tooltip (none on Wayland).
     askKeys: HOTKEYS_OK ? writeSymbols() || null : null,
-    // The Shortcuts page: the talk pairs, and the other shortcuts as people on this computer say them.
-    shortcuts: HOTKEYS_OK ? {
-      talk: VOICE_OK ? { value: sortMods(keys().talk).join('+'), pairs: talkChords(process.platform).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
-      keys: ['summon', ...(SNAP_OK ? ['snap'] : []), 'list'].map((w) => ({ id: w, words: keyWords(keys()[w]) })),
+    // The Shortcuts page: customizable global shortcuts everywhere (including GNOME/KDE Wayland via desktop bindings + fallback CLI).
+    shortcuts: {
+      talk: HOTKEYS_OK && VOICE_OK ? { value: sortMods(keys().talk).join('+'), pairs: talkChords(process.platform).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
+      keys: ['summon', ...(SNAP_OK ? ['snap'] : []), 'list', 'ask', ...(VOICE_OK ? ['talkKey'] : []), 'panel'].map((w) => ({ id: w, raw: keys()[w] || '', words: keys()[w] ? keyWords(keys()[w]) : 'Not set' })),
       highlight: MAC ? highlightKeys() : null,
-    } : null,
+    },
     // The Shortcuts page's type-to-ask pick: the pairs talk isn't using, or off.
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
@@ -2688,9 +2721,10 @@ function panelState() {
     loggingIn,
     recent: activity.recent,
     usage: usageToday.requests ? { requests: usageToday.requests, tokens: usageToday.tokens } : null,
-    facts: listFacts().slice().reverse().map((f) => ({ id: f.id, text: f.text })),
+    facts: listFacts().slice().reverse().map((f) => ({ id: f.id, text: f.text, category: f.category ?? '', pinned: !!f.pinned })),
     jobs: listJobs().map(jobRow),
     connections: mcp.status(),
+    importableConnections: Object.entries(mcp.importable()).flatMap(([source, list]) => list.map((s) => ({ source, name: s.name, where: s.where, hasKeys: s.env.length + s.headers.length > 0 }))),
     skills: listSkills().map((k) => ({ slug: k.slug, name: k.name, description: k.description, readonly: !!k.readonly })), learnSkills: config.learnSkills !== false,
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
@@ -2711,7 +2745,7 @@ function panelState() {
       on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, mute: config.muteWhileTalking !== false, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: !!config.wakeWord, wakeName: wakeName(config),
       // The mic picker: what the voice helper lists, the pick ('' is automatic) and the mic automatic uses now.
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
-      download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
+      download: NEEDS_MODEL && (config.voice || config.wakeWord) && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
     } : null,
     sound: !!config.sound, actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
     login: login.supported ? { on: login.on } : null,
@@ -2755,8 +2789,9 @@ async function getVoiceModel() {
     await downloadModel(MODEL_DIR, { onProgress: ({ done, total }) => { voiceModel.done = done; voiceModel.total = total; modelUpdate(false); } });
     voiceModel.status = 'ready';
     logLine('voice_model', { phase: 'ready' });
+    send({ type: 'voice_reload', model: MODEL_DIR });
     voiceConfig();
-    if (!onboarding && config.voice) say(`My voice is ready. ${talkHow()} to talk to me.`, 'happy');
+    if (!onboarding && (config.voice || config.wakeWord)) say(`My voice is ready. ${config.wakeWord ? `Say "Hey ${wakeName(config)}" or ` : ''}${talkHow()} to talk to me.`, 'happy');
   } catch (e) {
     voiceModel.status = 'error';
     // Short: it's one line in the setup guide's row.
@@ -2785,7 +2820,8 @@ function onVoice(m) {
     onSpoken(m.text.trim(), m.area);
   }
   else if (m.type === 'voice_state' && m.state === 'idle' && snap?.waitingVoice) snap.waitingVoice = false;
-  else if (m.type === 'voice_ready') { micPick(); liveCall.hangUp('helper'); voiceConfig(); } // a restarted helper has no call mic and none of the settings (the live mode among them)
+  else if (m.type === 'voice_ready') { micPick(); liveCall.hangUp('helper'); voiceConfig(); if (WAKE_OK) send({ type: 'wake_hold', on: wakeHeld }); } // a restarted helper has no call mic and none of the settings (the live mode among them)
+  else if (m.type === 'wake_status' && m.reason === 'model_missing' && NEEDS_MODEL && !voiceReady()) getVoiceModel();
   else if (m.type === 'voice_mics') { mics = cleanMics(m); panel(); }
   else if (m.type === 'voice_lang') { langInfo = { id: String(m.id ?? ''), engine: String(m.engine ?? ''), online: !!m.online }; logLine('speech_lang', langInfo); panel(); }
   else if (m.type === 'voice_error') {
@@ -2957,9 +2993,11 @@ async function onMenu(id, via) {
     if (p === 'local') measureLocal(config.model).catch(() => {});
   } else if (id.startsWith('write:') && HOTKEYS_OK) keysFromPanel({ write: id === 'write:off' ? 'off' : id.slice(6).split('+') }); // #65
   else if (id.startsWith('talk:') && HOTKEYS_OK) keysFromPanel({ talk: id.slice(5).split('+') });
-  else if (id.startsWith('shortcut:') && HOTKEYS_OK) {
-    const [, which, accel] = id.split(':');
-    if (['summon', 'snap', 'list'].includes(which)) keysFromPanel({ [which]: accel });
+  else if (id === 'shortcut:reset') keysFromPanel({ reset: true });
+  else if (id.startsWith('shortcut:')) {
+    const [, which, ...rest] = id.split(':');
+    const accel = rest.join(':');
+    if (ALL_KEY_SLOTS.includes(which)) keysFromPanel({ [which]: accel });
   } else if (id.startsWith('login:')) oauthLogin(id.slice(6));
   else if (id.startsWith('key:')) apiKeyLogin(id.slice(4));
   else if (id.startsWith('signout:')) signOut(id.slice(8));
@@ -3016,13 +3054,14 @@ async function onMenu(id, via) {
     else if (k.readonly) panelNote(`“${k.name}” is from your second brain folder; change it there.`, true);
     else { await deleteSkill(slug); panelNote(`Removed the skill “${k.name}”.`); menu(); }
   }
-  // Connections, from their page. Adding one is only by asking (add_connection); Remove is asked first in the panel.
-  else if (/^mcp:(on|off|login|remove):[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
+  // Connections, from their page.
+  else if (/^mcp:(on|off|login|reconnect|remove):[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
     const [, what, name] = id.split(':');
     if (!mcp.has(name)) return;
     const done = what === 'remove' ? mcp.remove(name).then(() => panelNote(`Removed ${name}.`))
-      : what === 'login' ? (say(`Opening ${name}'s sign-in in your browser.`, 'happy'), mcp.login(name, (u) => openUrl(u)).then(() => say(`${name} is connected.`, 'happy')))
-        : mcp.setEnabled(name, what === 'on');
+      : what === 'reconnect' ? mcp.reconnect(name).then((r) => panelNote(r?.ok ? `Reconnected ${name} (${r.tools.length} tools).` : `${name}: ${r?.error || 'failed to connect'}`, !r?.ok))
+        : what === 'login' ? (say(`Opening ${name}'s sign-in in your browser.`, 'happy'), mcp.login(name, (u) => openUrl(u)).then(() => say(`${name} is connected.`, 'happy')))
+          : mcp.setEnabled(name, what === 'on');
     panel();
     await done.catch((e) => { logLine('mcp_panel', { what, error: String(e?.message ?? e).slice(0, 160) }); if (what === 'login') say(`${name}'s sign-in didn't finish: ${e.message}`, 'concerned'); else panelNote(`${name}: ${e.message}`, true); });
     menu();
@@ -3071,7 +3110,7 @@ async function onMenu(id, via) {
   }
   else if (id === 'notch_off' || id === 'notch_drop' || (id === 'notch_spread' && notchScreen)) { config.notch = id.slice(6); saveConfig(); notchUi(); voiceConfig(); menu(); }
   else if (id === 'actions') {
-    config.allowActions = !config.allowActions; agents.setAllow(config.allowActions); saveConfig(); menu(); // live section picks this up
+    config.allowActions = !config.allowActions; agents.setAllow(config.allowActions); agentStale = true; saveConfig(); menu(); // live section picks this up
     say(config.allowActions ? 'File edits and commands are on. I promise to be careful.' : 'File edits and commands are off. Hands to myself!', config.allowActions ? 'determined' : 'happy');
   } else if (id === 'skipallow') {
     config.skipAllow = !config.skipAllow; saveConfig(); menu();
@@ -3098,7 +3137,10 @@ async function onMenu(id, via) {
   else if (id === 'listenevery') { config.listenEvery = !config.listenEvery; saveConfig(); agentStale = true; menu(); }
   else if (id.startsWith('listensecs:') && LISTEN_SECS.includes(Number(id.slice(11)))) { config.listenSecs = Number(id.slice(11)); saveConfig(); menu(); }
   else if (id === 'snoozelisten') { config.snoozeListen = !config.snoozeListen; saveConfig(); menu(); }
-  else if (id === 'wakeword' && WAKE_OK) { config.wakeWord = !config.wakeWord; saveConfig(); agentStale = true; voiceConfig(); menu(); }
+  else if (id === 'wakeword' && WAKE_OK) {
+    config.wakeWord = !config.wakeWord; saveConfig(); agentStale = true; voiceConfig(); menu();
+    if (config.wakeWord && NEEDS_MODEL && !voiceReady()) startVoiceDownload();
+  }
   else if (id === 'wakename' && WAKE_OK) say(`The name is fixed at setup: ${wakeName(config)}.`, 'happy');
   else if (id === 'voicedl') startVoiceDownload();
   else if (id === 'voice') {
@@ -3337,12 +3379,12 @@ async function onGuide(m) {
   else if (m.type === 'ob_login_cancel') cancelLogin(typeof m.id === 'string' ? m.id : undefined);
   else if (m.type === 'ob_apikey') apiKeyLogin(m.provider, String(m.key ?? '')).catch((e) => { const p = problem('key', e, { store: KEY_STORE }); ob({ kind: 'login', provider: m.provider, phase: 'error', error: p.text, ...linked(p) }); });
   else if (m.type === 'ob_files') ob({ kind: 'files', status: await filesStatus(!!m.request) });
-  else if (m.type === 'set_actions') { config.allowActions = !!m.on; agents.setAllow(config.allowActions); saveConfig(); menu(); obState(); }
+  else if (m.type === 'set_actions') { config.allowActions = !!m.on; agents.setAllow(config.allowActions); agentStale = true; saveConfig(); menu(); obState(); }
   else if (m.type === 'set_login') setLogin(!!m.on);
   else if (m.type === 'ob_brain') obBrain(m);
   else if (m.type === 'ob_lite') { config.lite = !!m.on; saveConfig(); agentStale = true; menu(); obState(); }
   else if (m.type === 'ob_autolisten') { config.autoListen = !!m.on; saveConfig(); menu(); obState(); }
-  else if (m.type === 'ob_wake' && WAKE_OK) { config.wakeWord = !!m.on; saveConfig(); agentStale = true; voiceConfig(); menu(); obState(); }
+  else if (m.type === 'ob_wake' && WAKE_OK) { config.wakeWord = !!m.on; saveConfig(); agentStale = true; voiceConfig(); if (config.wakeWord && !voiceModelReady) getVoiceModel(); menu(); obState(); }
   else if (m.type === 'ob_voice_model') getVoiceModel();
   else if (m.type === 'ob_look') setLook(m.look);
   else if (m.type === 'ob_size' && SIZES.some(([s]) => s === m.size)) { config.size = m.size; saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
@@ -3375,7 +3417,67 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
-  }  else if (m.type === 'panel_pocket_sample' && typeof m.path === 'string' && m.path) savePocketSample(m.path).catch((e) => panelNote(e.message, true));
+  } else if (m.type === 'panel_mcp_add' && typeof m.name === 'string') {
+    (async () => {
+      const name = m.name.trim().slice(0, 32);
+      const url = typeof m.url === 'string' && m.url.trim() ? m.url.trim().slice(0, 500) : undefined;
+      const transport = m.transport === 'sse' || m.transport === 'http' ? m.transport : undefined;
+      const command = !url && typeof m.command === 'string' && m.command.trim() ? m.command.trim().slice(0, 200) : undefined;
+      const args = !url && Array.isArray(m.args) ? m.args.map((a) => String(a).slice(0, 500)).filter(Boolean) : [];
+      const secretEnv = {}, secretHeaders = {};
+      if (typeof m.envKey === 'string' && m.envKey.trim() && typeof m.envVal === 'string' && m.envVal.trim()) secretEnv[m.envKey.trim()] = m.envVal.trim();
+      if (typeof m.token === 'string' && m.token.trim()) secretHeaders.Authorization = /^bearer\s/i.test(m.token.trim()) ? m.token.trim() : `Bearer ${m.token.trim()}`;
+      const r = await mcp.add({ name, command, args, url, transport, secretEnv, secretHeaders });
+      if (r?.requiresAuth) await mcp.login(name, (u) => openUrl(u));
+      panelNote(r?.ok ? `Connected ${name} (${r.tools?.length ?? 0} tools).` : `${name} saved (${r?.error || 'needs sign-in'}).`, !r?.ok && !r?.requiresAuth);
+      menu();
+    })().catch((e) => panelNote(String(e?.message ?? e), true));
+  } else if (m.type === 'panel_mcp_import' && typeof m.source === 'string' && typeof m.name === 'string') {
+    (async () => {
+      const list = mcp.importable()[m.source] ?? [];
+      const s = list.find((x) => x.name === m.name);
+      if (!s) throw new Error(`No server "${m.name}" in ${m.source}.`);
+      const secretEnv = {}, secretHeaders = {};
+      for (const [k, v] of Object.entries(s.entry.env ?? {})) secretEnv[k] = String(v);
+      for (const [k, v] of Object.entries(s.entry.headers ?? {})) secretHeaders[k] = String(v);
+      const r = await mcp.add({ name: s.name, command: s.entry.command, args: s.entry.args ?? [], url: s.entry.url, transport: s.entry.type === 'sse' || s.entry.type === 'http' ? s.entry.type : undefined, secretEnv, secretHeaders });
+      panelNote(r?.ok ? `Imported ${s.name} (${r.tools?.length ?? 0} tools).` : `Imported ${s.name}: ${r?.error || 'check settings'}`, !r?.ok);
+      menu();
+    })().catch((e) => panelNote(String(e?.message ?? e), true));
+  } else if (m.type === 'panel_mcp_secret' && typeof m.name === 'string' && typeof m.key === 'string' && typeof m.value === 'string') {
+    mcp.setSecret(m.name.trim(), m.field === 'headers' ? 'headers' : 'env', m.key.trim(), m.value.trim())
+      .then((r) => { panelNote(r?.ok ? `Connected ${m.name} (${r.tools?.length ?? 0} tools).` : `${m.name}: ${r?.error || 'could not connect'}`, !r?.ok); menu(); })
+      .catch((e) => panelNote(String(e?.message ?? e), true));
+  } else if (m.type === 'panel_mcp_tools' && typeof m.name === 'string') {
+    mcp.tools(m.name.trim()).then((list) => send({ type: 'panel', msg: { kind: 'mcp_tools', name: m.name.trim(), tools: list.slice(0, 60).map((t) => ({ name: t.name, desc: (t.description || '').slice(0, 140), readOnly: !!t.annotations?.readOnlyHint })) } }))
+      .catch((e) => panelNote(String(e?.message ?? e), true));
+  } else if (m.type === 'panel_fact_add' && typeof m.text === 'string' && m.text.trim()) {
+    addFact(m.text.trim(), { category: typeof m.category === 'string' ? m.category : undefined, pinned: !!m.pinned })
+      .then(() => { panelNote('Saved to memory.'); menu(); })
+      .catch((e) => panelNote(String(e?.message ?? e), true));
+  } else if (m.type === 'panel_fact_edit' && typeof m.id === 'string') {
+    updateFact(m.id, { text: typeof m.text === 'string' ? m.text : undefined, pinned: typeof m.pinned === 'boolean' ? m.pinned : undefined })
+      .then(() => menu()).catch((e) => panelNote(String(e?.message ?? e), true));
+  } else if (m.type === 'panel_commit_add' && typeof m.text === 'string' && m.text.trim()) {
+    const ms = m.due ? parseDue(m.due) : null;
+    if (m.due && ms === undefined) panelNote(`Couldn't read time "${m.due}". Try "in 30m", "tomorrow 9am", or YYYY-MM-DDTHH:mm.`, true);
+    else addCommitment(m.text.trim(), ms, ms ? 'reminder' : 'commitment').then(() => { panelNote('Saved reminder.'); scheduleReminders(); menu(); }).catch((e) => panelNote(String(e?.message ?? e), true));
+  } else if (m.type === 'panel_skill_install' && typeof m.source === 'string' && m.source.trim()) {
+    (async () => {
+      const fetched = await fetchSkills(m.source.trim());
+      if (!fetched?.length) throw new Error('No skills found at that link or name.');
+      const first = fetched[0];
+      const v = screenSkill(first);
+      if (v.level === 'block') throw new Error(v.reason);
+      await installSkill(first);
+      panelNote(`Installed skill “${first.name}”.`);
+      menu();
+    })().catch((e) => panelNote(String(e?.message ?? e), true));
+  } else if (m.type === 'panel_skill_save' && typeof m.name === 'string' && typeof m.steps === 'string') {
+    saveSkill({ name: m.name.trim(), description: String(m.description || '').trim() || `When asked about ${m.name.trim()}`, steps: m.steps.trim() })
+      .then((k) => { panelNote(`Saved skill “${k.name}”.`); menu(); })
+      .catch((e) => panelNote(String(e?.message ?? e), true));
+  } else if (m.type === 'panel_pocket_sample' && typeof m.path === 'string' && m.path) savePocketSample(m.path).catch((e) => panelNote(e.message, true));
   else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'ui_ready') {
@@ -3493,8 +3595,14 @@ async function remindTick() {
   const firedAt = Date.now();
   firedReminders = [...firedReminders.filter((f) => firedAt - f.at < 3600_000), ...due.map((c) => ({ id: c.id, at: firedAt }))].slice(-20);
   menu(); showList({ flash: due[0].id, seconds: 6 });
+  if (LINUX) {
+    // Also send a native desktop notification so missed reminders stay in the OS notification tray.
+    execFile('notify-send', ['-a', 'Nova', '-i', 'nova', 'Nova Reminder', due.map((c) => c.text).join(' • ').slice(0, 220)], () => {});
+  }
   const list = due.map((c) => `- ${c.id}: ${c.text}${c.due ? ` (was due ${fmtWhen(c.due)})` : ''}${c.next ? ` [repeating reminder: already moved on to ${fmtWhen(c.next)}, nothing to mark done]` : c.kind === 'reminder' ? ' [plain reminder: already cleared, nothing to mark done]' : ''}${c.repeat && !c.next ? ` [repeats ${repeatLabel(c.repeat)}${c.missed ? '; the last time went by without being done' : ''}]` : ''}`).join('\n');
-  if (signedIn.size && [...signedIn.values()].some(Boolean)) {
+  if (liveCall.open) {
+    liveCall.news(`(System, not ${userName}: these reminders are due right now. Tell ${userName} briefly out loud.)\n${list}`);
+  } else if (signedIn.size && [...signedIn.values()].some(Boolean)) {
     enqueue(`(System, not ${userName}: these commitments are due now. Nudge ${userName} about them in one or two sentences, in character. Start with the [remind] tag, or [upset] if it's well overdue. If they answer "snooze", "in 10 minutes" or "move it to tomorrow", use snooze_reminder.)\n${list}`, { listenAfter: snoozeListenOn() });
   } else {
     ui({ kind: 'agent', e: { type: 'emote', action: 'remind' } });
@@ -3596,6 +3704,10 @@ midnightClean();
 setTimeout(() => checkUpdates(), 20_000);
 setInterval(() => checkUpdates(), 6 * 3600_000);
 voiceConfig();
+// Auto-resume or start Parakeet download when wake word or Classic voice is enabled so wake never stalls silently.
+if (NEEDS_MODEL && !voiceReady() && (config.wakeWord || (config.voice && voiceModeOf(config) !== 'live'))) {
+  setTimeout(() => getVoiceModel(), 2500).unref?.();
+}
 refreshCodex(); // the crew's Codex slots count only once the CLI is checked, so check now, not just when the panel opens
 // First run (or setup never finished): open the guide.
 // v2 added the "Control apps" (Accessibility) permission: people who finished setup before that

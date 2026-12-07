@@ -56,18 +56,20 @@
     syncLinuxRects = (force = false) => {
       if (!window.Nova?.hitTest) return;
       const rects = [];
-      const grown = (r) => rects.push(Math.floor(r[0]) - 8, Math.floor(r[1]) - 8, Math.ceil(r[2]) + 16, Math.ceil(r[3]) + 16);
-      for (const r of Nova.inkRects?.() ?? []) grown(r);
-      const card = Nova.panelRect?.();
-      if (card) grown(card);
-      const bar = Nova.askBarRect?.();
-      if (bar) grown(bar);
-      for (const r of Nova.homeRects?.() ?? []) grown(r);
-      const capsule = Nova.notchTakes?.() ? Nova.notchRect?.() : null;
-      if (capsule) grown(capsule);
-      // Sampled a little past the canvas: hit areas can reach beyond what's drawn.
-      const box = Nova.hitBox();
-      if (box) rects.push(...Nova.hitRects(Nova.hitTest, [box[0] - 48, box[1] - 48, box[2] + 96, box[3] + 96]));
+      if (!handsBusy) {
+        const grown = (r) => rects.push(Math.floor(r[0]) - 8, Math.floor(r[1]) - 8, Math.ceil(r[2]) + 16, Math.ceil(r[3]) + 16);
+        for (const r of Nova.inkRects?.() ?? []) grown(r);
+        const card = Nova.panelRect?.();
+        if (card) grown(card);
+        const bar = Nova.askBarRect?.();
+        if (bar) grown(bar);
+        for (const r of Nova.homeRects?.() ?? []) grown(r);
+        const capsule = Nova.notchTakes?.() ? Nova.notchRect?.() : null;
+        if (capsule) grown(capsule);
+        // Sampled a little past the canvas: hit areas can reach beyond what's drawn.
+        const box = Nova.hitBox();
+        if (box) rects.push(...Nova.hitRects(Nova.hitTest, [box[0] - 48, box[1] - 48, box[2] + 96, box[3] + 96]));
+      }
       const key = rects.join(','), now = performance.now();
       // Sent when it changes, and again every couple of seconds in case the window's shape was reset under it.
       if (!force && key === sent && now - sentAt < 2000) return;
@@ -571,7 +573,7 @@
         // A spot on another display isn't this overlay's to show.
         if (px >= 0 && py >= 0 && px <= innerWidth && py <= innerHeight) { hand?.begin(); hand?.at(px, py); }
       } else if (m.borrow) hand?.begin();
-      else { handsBusy = !!m.on; if (handsBusy) setHot(false); else hand?.end(); }
+      else { handsBusy = !!m.on; if (handsBusy) setHot(false); else hand?.end(); syncLinuxRects(true); }
       return;
     }
     if (m.kind === 'greet') { getAgent().act('wave'); return; }

@@ -91,8 +91,8 @@ fn model_present(dir: &Path) -> bool {
 }
 
 fn load_model(dir: &Path) -> Result<ParakeetTDT, String> {
-    // Half the cores: quick enough to read a minute of speech in a second or two, without starving the PC.
-    let threads = thread::available_parallelism().map(|n| (n.get() * 3 / 4).max(2)).unwrap_or(2).clamp(1, 6);
+    // Half the cores (capped at 4): fast inference without freezing 4-8 core laptops.
+    let threads = thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(2).clamp(1, 4);
     let t0 = Instant::now();
     let env = parakeet_rs::ort::init().with_name("nova-voice").build().map_err(|e| e.to_string())?;
     let config = ExecutionConfig::new().with_environment(env).with_intra_threads(threads);
@@ -203,13 +203,14 @@ impl NoiseFloor {
 
     fn step(&mut self, v: f64, now: f64, min_voice: f64, above: f64) -> bool {
         let Some(at) = self.at.replace(now) else {
-            self.level = v;
+            self.level = v.min(0.82);
             return v > min_voice;
         };
         let dt = (now - at).clamp(0.0, 1.0);
         let voice = v > min_voice.max(self.level + above);
         let tau = if v < self.level { Self::FALL } else { Self::RISE };
-        self.level += (v - self.level) * (dt / tau).min(1.0);
+        // Cap ambient noise floor at 0.82 so hot/high-gain mics never saturate the ceiling and lock out wake detection.
+        self.level = (self.level + (v - self.level) * (dt / tau).min(1.0)).min(0.82);
         voice
     }
 
@@ -251,6 +252,8 @@ struct Voice {
     buf: Arc<Mutex<Vec<f32>>>,
     source: Option<Source>,
     engine: Option<Sender<Job>>,
+    engine_thread: Option<thread::JoinHandle<()>>,
+    model_dir: Option<PathBuf>,
     engine_error: Option<String>,
     reading: bool,
     read_at: f64,
@@ -306,6 +309,8 @@ impl Voice {
             buf: Arc::new(Mutex::new(Vec::new())),
             source: None,
             engine,
+            engine_thread: None,
+            model_dir: None,
             engine_error: None,
             reading: false,
             read_at: 0.0,
@@ -737,18 +742,56 @@ impl Voice {
 
     // ---------- wake word ----------
 
+    fn set_model_dir(&mut self, dir: Option<PathBuf>) {
+        self.model_dir = dir;
+    }
+
+    fn ensure_engine(&mut self) -> bool {
+        if self.engine.is_some() {
+            return true;
+        }
+        let Some(dir) = self.model_dir.clone() else { return false };
+        if !model_present(&dir) {
+            return false;
+        }
+        let (jobs, handle) = spawn_engine(dir, self.tx.clone());
+        self.engine = Some(jobs);
+        self.engine_thread = Some(handle);
+        self.engine_error = None;
+        true
+    }
+
+    fn unload_engine(&mut self) {
+        if self.engine.is_some() {
+            self.engine = None;
+            if let Some(h) = self.engine_thread.take() {
+                let _ = h.join();
+            }
+            log("unloaded speech model to free RAM");
+        }
+    }
+
     fn set_wake(&mut self, on: bool) {
         if on == self.wake_on {
+            if on && self.engine.is_none() && !self.ensure_engine() {
+                emit(json!({ "type": "wake_status", "ready": false, "reason": "model_missing" }));
+            }
             return;
         }
         self.wake_on = on;
         if on {
             self.wake_drops = 0;
             self.wake_retry_at = 0.0;
+            if !self.ensure_engine() {
+                emit(json!({ "type": "wake_status", "ready": false, "reason": "model_missing" }));
+            }
         }
         log(&format!("wake word {}", if on { "on" } else { "off" }));
         if !on {
             self.stop_wake();
+            if self.live_mode {
+                self.unload_engine();
+            }
         }
     }
 
@@ -859,15 +902,19 @@ impl Voice {
             if !text.is_empty() {
                 log(&format!("wake: heard {} words (dist {:?}), not the phrase", wake::tokens(&text).len(), scan.distance));
             }
+            // Reset utterance gate immediately after a non-match so continuous speech/audio never locks wake out.
+            self.utter = None;
+            self.utter_read = false;
             return;
         };
         log(&format!("wake: heard the phrase (distance {})", scan.distance.unwrap_or(0)));
+        let now = self.now();
         if self.live_mode {
             self.stop_wake();
+            self.wake_cooldown_until = now + WAKE_COOLDOWN;
             emit(json!({ "type": "live_wake" }));
             return;
         }
-        let now = self.now();
         // Same mic, same buffer from where the phrase began: the rest of the sentence is already the take's start.
         let start = self.utter.take().unwrap_or(0);
         {
@@ -896,8 +943,15 @@ impl Voice {
         self.live_mode = on;
         if !on {
             self.set_live_capture(false);
-        } else if matches!(self.phase, Phase::Armed | Phase::Holding | Phase::HandsFree) {
-            self.cancel();
+            let _ = self.ensure_engine();
+        } else {
+            if matches!(self.phase, Phase::Armed | Phase::Holding | Phase::HandsFree) {
+                self.cancel();
+            }
+            // In Live mode without wake word, unload Parakeet ONNX to save ~1.5 GB RAM.
+            if !self.wake_on {
+                self.unload_engine();
+            }
         }
     }
 
@@ -908,6 +962,7 @@ impl Voice {
         if !on {
             self.live_capturing = false;
             self.live_source = None;
+            self.wake_cooldown_until = self.now() + WAKE_COOLDOWN;
             return;
         }
         if matches!(self.phase, Phase::Wake | Phase::Armed | Phase::Holding | Phase::HandsFree) {
@@ -956,6 +1011,16 @@ impl Voice {
                     }
                 }
                 Some("wake") => self.set_wake(msg.get("on").and_then(Value::as_bool) == Some(true)),
+                Some("reload_model") => {
+                    if let Some(dir) = msg.get("model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        self.model_dir = Some(PathBuf::from(dir));
+                    }
+                    if self.ensure_engine() {
+                        self.wake_drops = 0;
+                        self.wake_retry_at = 0.0;
+                        emit(json!({ "type": "wake_status", "ready": true }));
+                    }
+                }
                 Some("wake_name") => {
                     let ok = self.wake.set_name(msg.get("word").and_then(Value::as_str));
                     log(if !ok { "wake name refused" } else if self.wake.custom().is_some() { "wake name: custom" } else { "wake name: Nova" });
@@ -1038,17 +1103,13 @@ fn main() {
     }
 
     let (tx, rx): (Sender<Ev>, Receiver<Ev>) = mpsc::channel();
-    let (engine, engine_thread) = match &model {
-        Some(dir) if model_present(dir) => {
-            let (jobs, handle) = spawn_engine(dir.clone(), tx.clone());
-            (Some(jobs), Some(handle))
-        }
-        _ => {
-            log("speech model not downloaded yet");
-            (None, None)
-        }
-    };
-    let mut voice = Voice::new(engine, arg(&args, "--test-audio").map(PathBuf::from), tx.clone());
+    let mut voice = Voice::new(None, arg(&args, "--test-audio").map(PathBuf::from), tx.clone());
+    voice.set_model_dir(model.clone());
+    if model.as_ref().is_some_and(|d| model_present(d)) {
+        let _ = voice.ensure_engine();
+    } else {
+        log("speech model not downloaded yet");
+    }
     if args.iter().any(|a| a == "--wake") {
         voice.set_wake(true);
     }
@@ -1068,7 +1129,8 @@ fn main() {
 
     emit(json!({ "type": "ready", "engine": "parakeet", "model": voice.engine.is_some() }));
     loop {
-        let quit = match rx.recv_timeout(Duration::from_millis(16)) {
+        let wait_ms = if voice.phase == Phase::Idle && !voice.live_capturing { 32 } else { 16 };
+        let quit = match rx.recv_timeout(Duration::from_millis(wait_ms)) {
             Ok(ev) => {
                 let mut quit = voice.handle(ev);
                 while let Ok(ev) = rx.try_recv() {
@@ -1086,6 +1148,7 @@ fn main() {
     }
     // Let the engine thread finish (a model still loading included) before exiting: tearing ONNX Runtime
     // down under it crashes.
+    let engine_thread = voice.engine_thread.take();
     drop(voice);
     if let Some(h) = engine_thread {
         let _ = h.join();

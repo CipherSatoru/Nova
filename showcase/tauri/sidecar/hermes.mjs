@@ -196,6 +196,7 @@ export function createHermesAgent({
   bridge = null,
   liveContext = null,
   persona = null,
+  system = '',
   log = () => {},
 } = {}) {
   let current = signal, child = null, aborted = false;
@@ -203,6 +204,7 @@ export function createHermesAgent({
   const setSignal = (s) => { current = s; };
 
   const prompt = async function* (content) {
+    const actionsOn = typeof allowActions === 'function' ? !!allowActions() : !!allowActions;
     const { text, image } = contentParts(content);
     const tempImg = await tempImage(image);
     const pInfo = typeof persona === 'function' ? persona() : persona;
@@ -217,9 +219,10 @@ export function createHermesAgent({
     messages.push({ role: 'user', content: text });
 
     const livePrefix = typeof liveContext === 'function' ? (liveContext(text) || '') : '';
-    const fullQuery = livePrefix ? `${livePrefix}${text}` : text;
+    const sysPrefix = system ? `<system>\n${system}\n</system>\n\n` : '';
+    const fullQuery = `${sysPrefix}${livePrefix}${text}`;
     const qFile = fullQuery.length > 24_000 ? await tempQueryFile(fullQuery) : null;
-    const args = baseArgs(fullQuery, { queryFile: qFile, allowActions, image: tempImg, session, skill: writePath.ok ? skill : null });
+    const args = baseArgs(fullQuery, { queryFile: qFile, allowActions: actionsOn, image: tempImg, session, skill: writePath.ok ? skill : null });
 
     let bridgeInfo = null;
     if (bridge) {

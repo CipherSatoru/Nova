@@ -49,7 +49,14 @@
   let state = null, tab = 'home', deferred = false;
   // What's open in the panel itself: a key field (provider id, 'fish' or 'gemini'), the row action waiting for its
   // Confirm, each long list's page (pg) and how many rows fit on one (per, measured), Memory's tab and its search.
-  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set() };
+  const ui = {
+    key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null,
+    pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set(),
+    mcpAdd: false, mcpDraft: { name: '', mode: 'stdio', command: 'npx', args: '', url: '', transport: 'http', envKey: '', envVal: '', token: '' },
+    mcpTools: null, mcpKeyFor: null, mcpKeyVal: '',
+    skillAdd: null, skillDraft: { source: '', name: '', description: '', steps: '' },
+    factDraft: '', commitText: '', commitDue: '',
+  };
   let armTimer = 0;
   const disarm = () => { clearTimeout(armTimer); if (ui.arm) { ui.arm = null; return true; } return false; };
 
@@ -494,25 +501,85 @@
   function skillList() {
     const k = state.skills ?? [];
     const { box, nav } = paged('skills', k, (x) => el('li', { className: 'item mem' },
-      el('span', { className: 'text', dir: 'auto', title: x.description }, x.name, el('small', { textContent: x.description })),
+      el('span', { className: 'text', dir: 'auto', title: x.description }, x.name, el('small', { textContent: x.readonly ? `${x.description} · Second brain` : x.description })),
       el('span', { className: 'row-btns' },
         link('View', () => act(`skill:view:${x.slug}`, true), { k: `skill:view:${x.slug}`, aria: `View the skill ${x.name}` }),
         x.readonly ? null : armed('Remove', 'Confirm', `skill:forget:${x.slug}`, `skill:forget:${x.slug}`, `Remove the skill ${x.name}`))),
-    { label: 'Skills', empty: `None yet. Say “remember how to do this” after I've done something.` });
-    return { body: [el('div', { className: 'group paged' }, box)], foot: foot(k.length ? el('p', { className: 'usage', textContent: `${k.length} skill${k.length === 1 ? '' : 's'}` }) : null, nav) };
+    { label: 'Skills', empty: `None yet. Install a skill from GitHub/skills.sh, create one below, or say “remember how to do this”.` });
+    let form = null;
+    if (ui.skillAdd === 'install') {
+      form = el('div', { className: 'group' },
+        el('div', { className: 'find' },
+          el('span', { className: 'px field' }, el('input', {
+            type: 'text', value: ui.skillDraft.source, placeholder: 'GitHub repo, URL, or skills.sh slug (e.g. owner/repo)',
+            on: { input: (e) => { ui.skillDraft.source = e.target.value; } },
+          })),
+          btn('Install', () => {
+            const src = ui.skillDraft.source.trim();
+            if (!src) return note('Enter a GitHub repo, URL, or skill name.', true);
+            send({ type: 'panel_skill_install', source: src });
+            ui.skillDraft.source = ''; ui.skillAdd = null; render();
+          }, { kind: 'accent', k: 'skill-install-go' }),
+          link('Cancel', () => { ui.skillAdd = null; render(); }, { k: 'skill-install-cancel' })));
+    } else if (ui.skillAdd === 'new') {
+      form = el('div', { className: 'group' },
+        el('div', { className: 'find' },
+          el('span', { className: 'px field' }, el('input', { type: 'text', value: ui.skillDraft.name, placeholder: 'Skill name (e.g. Deploy release)', on: { input: (e) => { ui.skillDraft.name = e.target.value; } } }))),
+        el('div', { className: 'find' },
+          el('span', { className: 'px field' }, el('input', { type: 'text', value: ui.skillDraft.description, placeholder: 'When to use it (e.g. When deploying to production)', on: { input: (e) => { ui.skillDraft.description = e.target.value; } } }))),
+        el('div', { className: 'find' },
+          el('span', { className: 'px field' }, el('input', { type: 'text', value: ui.skillDraft.steps, placeholder: 'Steps / instructions (numbered or concise guide)', on: { input: (e) => { ui.skillDraft.steps = e.target.value; } } })),
+          btn('Save', () => {
+            if (!ui.skillDraft.name.trim() || !ui.skillDraft.steps.trim()) return note('Enter a skill name and instructions.', true);
+            send({ type: 'panel_skill_save', ...ui.skillDraft });
+            ui.skillDraft = { source: '', name: '', description: '', steps: '' }; ui.skillAdd = null; render();
+          }, { kind: 'accent', k: 'skill-new-go' }),
+          link('Cancel', () => { ui.skillAdd = null; render(); }, { k: 'skill-new-cancel' })));
+    }
+    return {
+      body: [form, el('div', { className: 'group paged' }, box)],
+      foot: foot(
+        el('span', { className: 'row-btns' },
+          btn('Install skill', () => { ui.skillAdd = ui.skillAdd === 'install' ? null : 'install'; render(); }, { k: 'skill-install' }),
+          btn('New skill', () => { ui.skillAdd = ui.skillAdd === 'new' ? null : 'new'; render(); }, { k: 'skill-new' }),
+          k.length ? el('span', { className: 'usage', textContent: `${k.length} skill${k.length === 1 ? '' : 's'}` }) : null),
+        nav),
+    };
   }
   function factList() {
     const f = state.facts, q = ui.q.trim().toLowerCase();
     const hits = q ? f.filter((x) => x.text.toLowerCase().includes(q)) : f;
     const { box, nav } = paged('facts', hits, (x) => el('li', { className: 'item mem' },
-      el('span', { className: 'text', dir: 'auto', textContent: x.text, title: x.text }),
-      el('span', { className: 'row-btns icons' }, iconArmed('x', 'Forget', `forget:${x.id}`, `forget:${x.id}`, `Forget: ${x.text}`))), { label: 'What I remember', empty: q ? `No match for "${ui.q.trim()}".` : EMPTY, id: 'facts-box' });
+      el('span', { className: 'text', dir: 'auto', title: x.text },
+        (x.pinned ? '★ ' : '') + x.text,
+        x.category ? el('small', { textContent: x.category }) : null),
+      el('span', { className: 'row-btns icons' },
+        link(x.pinned ? 'Unpin' : 'Pin', () => send({ type: 'panel_fact_edit', id: x.id, pinned: !x.pinned }), { k: `pin:${x.id}`, aria: x.pinned ? 'Unpin memory' : 'Pin memory' }),
+        iconArmed('x', 'Forget', `forget:${x.id}`, `forget:${x.id}`, `Forget: ${x.text}`))), { label: 'What I remember', empty: q ? `No match for "${ui.q.trim()}".` : EMPTY, id: 'facts-box' });
+    const addBar = el('div', { className: 'find' },
+      el('span', { className: 'px field' }, el('input', {
+        type: 'text', value: ui.factDraft, placeholder: 'Add something for Nova to remember…', autocomplete: 'off',
+        on: {
+          input: (e) => { ui.factDraft = e.target.value; },
+          keydown: (e) => {
+            if (e.key === 'Enter' && ui.factDraft.trim()) {
+              send({ type: 'panel_fact_add', text: ui.factDraft.trim(), pinned: true });
+              ui.factDraft = ''; e.target.value = '';
+            }
+          },
+        },
+      })),
+      btn('Save', () => {
+        if (!ui.factDraft.trim()) return;
+        send({ type: 'panel_fact_add', text: ui.factDraft.trim(), pinned: true });
+        ui.factDraft = ''; render();
+      }, { kind: 'accent', k: 'fact-add' }));
     // Search once there's more than a page: it looks through all of them, and the pages follow the matches.
     const search = f.length > (ui.per.facts ?? 8) || q ? el('div', { className: 'find' }, el('span', { className: 'px field' },
       el('input', { type: 'search', id: 'find-facts', value: ui.q, placeholder: `Search ${f.length} memories`, 'aria-label': 'Search what I remember', autocomplete: 'off', spellcheck: false,
         on: { input: (e) => { ui.q = e.target.value; ui.pg.facts = 0; refreshFacts(); }, keydown: (e) => { if (e.key === 'Escape' && ui.q) { e.preventDefault(); e.stopPropagation(); e.target.value = ui.q = ''; refreshFacts(); } } } }))) : null;
     return [
-      el('div', { className: 'group paged', role: 'tabpanel', id: 'mem-panel', 'aria-labelledby': 'tab-facts' }, search, box),
+      el('div', { className: 'group paged', role: 'tabpanel', id: 'mem-panel', 'aria-labelledby': 'tab-facts' }, addBar, search, box),
       foot(f.length ? armed('Forget everything', `Forget all ${f.length}`, 'forget-all', 'forgetall:yes', `Forget all ${f.length} things I remember`) : null, nav, 'facts-foot'),
     ];
   }
@@ -531,8 +598,16 @@
       el('span', { className: 'row-btns icons' },
         iconArmed('tick', 'Done', `done:${x.id}`, `done:${x.id}`, `Done: ${x.text}`),
         iconArmed('x', 'Drop', `drop:${x.id}`, `drop:${x.id}`, `Drop: ${x.text}`))), { label: 'Commitments' });
+    const addBar = el('div', { className: 'find' },
+      el('span', { className: 'px field' }, el('input', { type: 'text', value: ui.commitText, placeholder: 'Add a reminder or task…', on: { input: (e) => { ui.commitText = e.target.value; } } })),
+      el('span', { className: 'px field', style: 'max-width:130px' }, el('input', { type: 'text', value: ui.commitDue, placeholder: 'in 30m / 9am', on: { input: (e) => { ui.commitDue = e.target.value; } } })),
+      btn('Add', () => {
+        if (!ui.commitText.trim()) return;
+        send({ type: 'panel_commit_add', text: ui.commitText.trim(), due: ui.commitDue.trim() });
+        ui.commitText = ''; ui.commitDue = ''; render();
+      }, { kind: 'accent', k: 'commit-add' }));
     const n = state.commitments.length;
-    return [el('div', { className: 'group paged', role: 'tabpanel', id: 'mem-panel', 'aria-labelledby': 'tab-commits' }, box), foot(n ? el('p', { className: 'usage', textContent: `${n} open` }) : null, nav)];
+    return [el('div', { className: 'group paged', role: 'tabpanel', id: 'mem-panel', 'aria-labelledby': 'tab-commits' }, addBar, box), foot(n ? el('p', { className: 'usage', textContent: `${n} open` }) : null, nav)];
   }
   // A page arrow: the search field (if it has focus) is kept by redrawing only the list.
   const refresh = (focusKey) => (tab === 'memory' && ui.mtab === 'facts' && document.activeElement?.id === 'find-facts' ? refreshFacts() : render(focusKey));
@@ -1001,37 +1076,41 @@
           el('p', { className: 'sub', textContent: 'Mic waits for you' }),
           picks('Mic waits for you', v.listenChoices.map((s) => [String(s), `${s} s`]), String(v.listenSecs), (x) => act(`listensecs:${x}`), 'listensecs')) : null,
         toggle('Listen after reminders', needs('Mic opens after a reminder, so you can say “snooze 10 minutes”.'), v.snoozeListen, () => act('snoozelisten'), 'snoozelisten'),
-        v.wake ? toggle('Wake word', needs(`Say “Hey Nova” to talk. Mic stays on.`), v.wakeWord, () => act('wakeword'), 'wakeword') : null))];
+        v.wake ? toggle('Wake word', v.download
+          ? (v.download.status === 'downloading' ? `Downloading wake model… ${v.download.pct}%` : v.download.status === 'error' ? 'Wake model download failed — click Retry below.' : `Say “Hey Nova” (needs ${v.download.size} speech model).`)
+          : `Say “Hey Nova” to talk hands-free. Mic listens locally.`, v.wakeWord, () => act('wakeword'), 'wakeword') : null,
+        v.wake && v.wakeWord && v.download && v.download.status !== 'downloading' ? el('div', { className: 'links' }, link(v.download.status === 'error' ? 'Retry wake model download' : `Download wake model (${v.download.size})`, () => act('voicedl'), { k: 'voicedl-wake' })) : null))];
   }
-  // The keys that work from anywhere. On Wayland no app may hold its own, so it lists the commands to bind instead.
-  const SHORTCUT_LABELS = { summon: 'Show or hide me', snap: 'Ask about an area', list: 'Your list' };
+  // Customizable global shortcuts everywhere (X11/macOS/Windows via global-hotkey; GNOME Wayland via desktop keybindings + CLI fallback).
+  const SHORTCUT_LABELS = { summon: 'Show or hide me', snap: 'Ask about an area', list: 'Your list', ask: 'Type to ask', talkKey: 'Talk / Live call', panel: 'Open Settings' };
   function shortcutsPage() {
     const b = state.bind, sc = state.shortcuts, w = state.writeKeys;
-    if (b) {
-      return [group('Shortcuts', 'Add these as custom shortcuts in your keyboard settings, with any keys you like.', null,
-        BIND_ROWS.filter(([k]) => b[k]).map(([k, label]) => el('div', { className: 'setting' },
-          el('span', {}, label, ui.bindShown.has(k) ? el('small', { className: 'cmd', textContent: b[k] }) : null),
-          link('Copy', () => send({ type: 'copy_bind', which: k }), { k: `bind-${k}`, aria: `Copy the command for ${label.toLowerCase()}` }))))];
-    }
-    if (!sc) return [group('Shortcuts', 'This computer doesn’t allow shortcuts that work from anywhere.', null)];
+    if (!sc && !b) return [group('Shortcuts', 'This computer doesn’t allow shortcuts that work from anywhere.', null)];
     return [
-      sc.talk ? group('Talk', 'Hold two keys to talk. Tap them to talk hands-free.', null,
+      sc?.talk ? group('Talk chord', 'Hold two keys to talk. Tap them to talk hands-free.', null,
         picks('Talk keys', sc.talk.pairs, sc.talk.value, (x) => act(`talk:${x}`), 'talk',
           Object.fromEntries(sc.talk.pairs.map(([id, keys]) => [id, `Hold ${keys} to talk. If they’re your typing keys, the two swap.`])))) : null,
-      sc.highlight ? group('Highlight', 'Hold two keys and move the cursor round something to show me.', null,
+      sc?.highlight ? group('Highlight', 'Hold two keys and move the cursor round something to show me.', null,
         el('div', { className: 'setting' }, el('span', {}, sc.highlight.words ?? 'Off',
           el('small', { className: 'wrap', textContent: sc.highlight.note })))) : null,
       w ? group('Type to me', 'Tap two keys together to open a text box by the cursor.', null,
         picks('Type-to-ask keys', [...w.pairs, ['off', 'Off']], w.value, (x) => act(`write:${x}`), 'write',
           Object.fromEntries([...w.pairs.map(([id, keys]) => [id, `Tap ${keys} together, anywhere, to type to me.`]),
             ['off', 'No tap opens the text box, so the keys stay free for other apps. The Ask button on Home still opens it.']]))) : null,
-      group('Other keys', 'Press Change, then the new keys. Esc cancels.', null,
-        sc.keys.map(({ id, words }) => {
+      sc ? group('Custom shortcuts', b ? 'Press Change, then press any key combo (e.g. Super+Space, Alt+N, F9). Applied automatically on GNOME; other Wayland desktops can copy the commands below.' : 'Press Change, then press any key combo (Ctrl/Alt/Super + key, or F1–F12). Esc cancels.', null,
+        sc.keys.map(({ id, raw, words }) => {
           const rec = ui.rec === id, label = SHORTCUT_LABELS[id] ?? id;
           return el('div', { className: `setting${rec ? ' recording' : ''}` },
             el('span', {}, label, el('small', { textContent: rec ? 'Press the new keys…' : words, 'aria-live': rec ? 'polite' : null })),
-            link(rec ? 'Cancel' : 'Change', () => { ui.rec = rec ? null : id; render(`rec-${id}`); }, { k: `rec-${id}`, aria: rec ? `Stop changing the keys for ${label.toLowerCase()}` : `Change the keys for ${label.toLowerCase()}` }));
-        })),
+            el('span', { className: 'row-btns' },
+              raw && !rec ? link('Clear', () => act(`shortcut:${id}:`), { k: `clr-${id}`, aria: `Clear shortcut for ${label.toLowerCase()}` }) : null,
+              link(rec ? 'Cancel' : 'Change', () => { ui.rec = rec ? null : id; render(`rec-${id}`); }, { k: `rec-${id}`, aria: rec ? `Stop changing the keys for ${label.toLowerCase()}` : `Change the keys for ${label.toLowerCase()}` })));
+        }),
+        el('div', { className: 'links' }, link('Reset defaults', () => act('shortcut:reset'), { k: 'shortcut-reset' }))) : null,
+      b ? group('Wayland manual commands', 'If your Wayland compositor (Hyprland, Sway, KDE) needs manual keybindings, copy these commands.', null,
+        BIND_ROWS.filter(([k]) => b[k]).map(([k, label]) => el('div', { className: 'setting' },
+          el('span', {}, label, ui.bindShown.has(k) ? el('small', { className: 'cmd', textContent: b[k] }) : null),
+          link('Copy', () => send({ type: 'copy_bind', which: k }), { k: `bind-${k}`, aria: `Copy the command for ${label.toLowerCase()}` })))) : null,
     ];
   }
   // Things I do on my own through the day.
@@ -1065,22 +1144,97 @@
   // connecting, and take any key in the chat input); here they're switched off, signed in to or removed.
   const CONN_STATE = { connected: (x) => `Connected · ${x.toolCount} tool${x.toolCount === 1 ? '' : 's'}`, 'needs-login': () => 'Needs sign-in', 'needs-key': (x) => `Needs a key${x.error ? ` (${x.error.replace(/^needs /, '')})` : ''}`,
     error: (x) => `Not working: ${x.error ?? 'no answer'}`, off: () => 'Off', connecting: () => 'Connecting…', idle: () => 'Not connected yet' };
+  const MCP_PRESETS = [
+    { label: 'Playwright', name: 'playwright', mode: 'stdio', command: 'npx', args: '-y @playwright/mcp@latest' },
+    { label: 'GitHub', name: 'github', mode: 'stdio', command: 'npx', args: '-y @modelcontextprotocol/server-github', envKey: 'GITHUB_PERSONAL_ACCESS_TOKEN' },
+    { label: 'Filesystem', name: 'filesystem', mode: 'stdio', command: 'npx', args: '-y @modelcontextprotocol/server-filesystem ~' },
+    { label: 'Fetch', name: 'fetch', mode: 'stdio', command: 'uvx', args: 'mcp-server-fetch' },
+    { label: 'Memory', name: 'memory', mode: 'stdio', command: 'npx', args: '-y @modelcontextprotocol/server-memory' },
+    { label: 'Thinking', name: 'thinking', mode: 'stdio', command: 'npx', args: '-y @modelcontextprotocol/server-sequential-thinking' },
+  ];
   function connectionsTab() {
     const list = state.connections ?? [];
     const { box, nav } = paged('connections', list, (x) => {
       const bad = x.state === 'error' || x.state === 'needs-key' || x.state === 'needs-login';
-      return el('li', { className: 'acct' }, el('div', { className: 'setting' },
-        el('span', { id: `lbl-mcp-${x.name}` }, el('span', { className: 'acct-name' }, x.name, x.state === 'connected' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Connected', 'data-tip': 'Connected' }) : null),
-          el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where })),
-        el('span', { className: 'row-btns' },
-          x.state === 'needs-login' ? link('Sign in', () => act(`mcp:login:${x.name}`, true), { k: `mcp:login:${x.name}`, aria: `Sign in to ${x.name}` }) : null,
-          armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`),
-          el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!x.enabled), 'aria-labelledby': `lbl-mcp-${x.name}`, 'data-k': `mcp:sw:${x.name}`,
-            on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } }))));
-    }, { label: 'Connections', empty: 'No apps connected yet.' });
+      const missingKey = x.state === 'needs-key' ? (x.error || '').replace(/^needs\s+/i, '').split(',')[0].trim() : '';
+      const showingTools = ui.mcpTools?.name === x.name;
+      return el('li', { className: 'acct' },
+        el('div', { className: 'setting' },
+          el('span', { id: `lbl-mcp-${x.name}` }, el('span', { className: 'acct-name' }, x.name, x.state === 'connected' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Connected', 'data-tip': 'Connected' }) : null),
+            el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where })),
+          el('span', { className: 'row-btns' },
+            x.state === 'connected' ? link(showingTools ? 'Hide' : 'Tools', () => {
+              if (showingTools) { ui.mcpTools = null; render(); }
+              else send({ type: 'panel_mcp_tools', name: x.name });
+            }, { k: `mcp:tools:${x.name}` }) : null,
+            x.state === 'needs-key' ? link('Set key', () => { ui.mcpKeyFor = ui.mcpKeyFor === x.name ? null : x.name; ui.mcpKeyVal = ''; render(); }, { k: `mcp:key:${x.name}` }) : null,
+            x.state === 'needs-login' ? link('Sign in', () => act(`mcp:login:${x.name}`, true), { k: `mcp:login:${x.name}`, aria: `Sign in to ${x.name}` }) : null,
+            x.enabled && x.state !== 'connecting' ? link('Reconnect', () => act(`mcp:reconnect:${x.name}`), { k: `mcp:re:${x.name}` }) : null,
+            armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`),
+            el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!x.enabled), 'aria-labelledby': `lbl-mcp-${x.name}`, 'data-k': `mcp:sw:${x.name}`,
+              on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } }))),
+        ui.mcpKeyFor === x.name && missingKey ? el('div', { className: 'find' },
+          el('span', { className: 'px field' }, el('input', { type: 'password', value: ui.mcpKeyVal, placeholder: `Paste ${missingKey}`, on: { input: (e) => { ui.mcpKeyVal = e.target.value; } } })),
+          btn('Save key', () => {
+            if (!ui.mcpKeyVal.trim()) return;
+            send({ type: 'panel_mcp_secret', name: x.name, field: 'env', key: missingKey, value: ui.mcpKeyVal.trim() });
+            ui.mcpKeyFor = null; ui.mcpKeyVal = ''; render();
+          }, { kind: 'accent', k: `mcp:savekey:${x.name}` })) : null,
+        showingTools ? el('ul', { className: 'list' }, (ui.mcpTools.tools ?? []).map((t) => el('li', { className: 'item mem' },
+          el('span', { className: 'text' }, t.name + (t.readOnly ? ' · read-only' : ''), t.desc ? el('small', { textContent: t.desc }) : null)))) : null);
+    }, { label: 'Connections', empty: 'No MCP servers connected yet. Pick a preset or click Add MCP server below.' });
+
+    const d = ui.mcpDraft;
+    const addForm = ui.mcpAdd ? el('div', { className: 'group' },
+      el('div', { className: 'links' }, ...MCP_PRESETS.map((p) => link(p.label, () => {
+        ui.mcpDraft = { name: p.name, mode: p.mode, command: p.command || '', args: p.args || '', url: p.url || '', transport: 'http', envKey: p.envKey || '', envVal: '', token: '' };
+        render();
+      }, { k: `preset-${p.name}` }))),
+      el('div', { className: 'find' },
+        el('span', { className: 'px field', style: 'max-width:140px' }, el('input', { type: 'text', value: d.name, placeholder: 'Name (e.g. github)', on: { input: (e) => { d.name = e.target.value; } } })),
+        picks('Type', [['stdio', 'Local command'], ['http', 'Remote URL']], d.mode, (v) => { d.mode = v; render(); }, 'mcp-mode')),
+      d.mode === 'stdio'
+        ? el('div', {},
+          el('div', { className: 'find' },
+            el('span', { className: 'px field', style: 'max-width:110px' }, el('input', { type: 'text', value: d.command, placeholder: 'npx / uvx / node', on: { input: (e) => { d.command = e.target.value; } } })),
+            el('span', { className: 'px field' }, el('input', { type: 'text', value: d.args, placeholder: 'Args (e.g. -y @playwright/mcp@latest)', on: { input: (e) => { d.args = e.target.value; } } }))),
+          el('div', { className: 'find' },
+            el('span', { className: 'px field', style: 'max-width:160px' }, el('input', { type: 'text', value: d.envKey, placeholder: 'Env key (optional)', on: { input: (e) => { d.envKey = e.target.value; } } })),
+            el('span', { className: 'px field' }, el('input', { type: 'password', value: d.envVal, placeholder: 'Secret value (optional)', on: { input: (e) => { d.envVal = e.target.value; } } }))))
+        : el('div', {},
+          el('div', { className: 'find' },
+            el('span', { className: 'px field' }, el('input', { type: 'url', value: d.url, placeholder: 'https://mcp.example.com/mcp', on: { input: (e) => { d.url = e.target.value; } } })),
+            picks('Transport', [['http', 'HTTP'], ['sse', 'SSE']], d.transport, (v) => { d.transport = v; render(); }, 'mcp-tr')),
+          el('div', { className: 'find' },
+            el('span', { className: 'px field' }, el('input', { type: 'password', value: d.token, placeholder: 'Bearer token / API key (optional)', on: { input: (e) => { d.token = e.target.value; } } })))),
+      el('div', { className: 'links' },
+        btn('Connect', () => {
+          if (!d.name.trim()) return note('Give the MCP server a short name.', true);
+          const args = d.args.trim() ? d.args.trim().match(/"[^"]*"|'[^']*'|\S+/g).map((s) => s.replace(/^['"]|['"]$/g, '')) : [];
+          send({ type: 'panel_mcp_add', name: d.name.trim(), ...(d.mode === 'stdio' ? { command: d.command.trim(), args, envKey: d.envKey.trim(), envVal: d.envVal.trim() } : { url: d.url.trim(), transport: d.transport, token: d.token.trim() }) });
+          ui.mcpAdd = false; ui.mcpDraft = { name: '', mode: 'stdio', command: 'npx', args: '', url: '', transport: 'http', envKey: '', envVal: '', token: '' }; render();
+        }, { kind: 'accent', k: 'mcp-add-save' }),
+        link('Cancel', () => { ui.mcpAdd = false; render(); }, { k: 'mcp-add-cancel' }))) : null;
+
+    const existingNames = new Set(list.map((x) => x.name));
+    const importable = (state.importableConnections ?? []).filter((x) => !existingNames.has(x.name)).slice(0, 6);
+    const importGroup = importable.length ? group('Detected in other apps', 'Import MCP servers already configured in Claude, Cursor, Windsurf or GG Coder.', null,
+      importable.map((x) => el('div', { className: 'setting' },
+        el('span', {}, `${x.name} (${x.source})`, el('small', { textContent: x.where })),
+        link('Import', () => send({ type: 'panel_mcp_import', source: x.source, name: x.name }), { k: `imp-${x.source}-${x.name}` })))) : null;
+
     return {
-      body: [group(null, 'Apps like Linear and Notion I can use for you.', null), el('div', { className: 'group paged' }, box)],
-      foot: foot(btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' }), nav),
+      body: [
+        group(null, 'Connect MCP servers and plugins (Playwright, GitHub, Filesystem, Notion, Linear, custom stdio or remote HTTP/SSE).', null),
+        addForm,
+        el('div', { className: 'group paged' }, box),
+        importGroup,
+      ],
+      foot: foot(
+        el('span', { className: 'row-btns' },
+          btn(ui.mcpAdd ? 'Close form' : 'Add MCP server', () => { ui.mcpAdd = !ui.mcpAdd; render(); }, { kind: 'accent', k: 'mcp-add-open' }),
+          btn('Ask Nova to connect', () => act('askconnect', true), { k: 'askconnect' })),
+        nav),
     };
   }
   // What I may do, and when I start.
@@ -1356,9 +1510,10 @@
     if (e.key === 'Escape') { ui.rec = null; render(`rec-${which}`); return; }
     if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key) || !KEY_CODE.test(e.code)) return;
     const mods = [e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Command'].filter(Boolean);
-    if (!mods.some((x) => x !== 'Shift')) { note(state.os === 'mac' ? 'Hold Control, Option or Command too.' : 'Hold Ctrl or Alt too.', true); return; }
+    const isFn = /^F([1-9]|1[0-2])$/.test(e.code);
+    if (!isFn && !mods.some((x) => x !== 'Shift')) { note(state.os === 'mac' ? 'Hold Control, Option or Command too (or press F1–F12).' : 'Hold Ctrl, Alt or Super too (or press F1–F12).', true); return; }
     ui.rec = null;
-    act(`shortcut:${which}:${[...mods, e.code].join('+')}`);
+    act(`shortcut:${which}:${mods.length ? `${mods.join('+')}+${e.code}` : e.code}`);
     render(`rec-${which}`);
   }, true);
   // Radio groups: arrows move the choice, like the setup guide's.
@@ -1427,6 +1582,7 @@
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
     }
     else if (m.kind === 'note') note(m.text, m.bad, m.copy);
+    else if (m.kind === 'mcp_tools') { ui.mcpTools = { name: m.name, tools: m.tools ?? [] }; render(); }
     else if (m.kind === 'brain') onBrain(m);
     else if (m.kind === 'copied' && m.which === 'problem') note(m.ok ? 'Copied the error details. Paste them into your report.' : "Couldn't copy the error details. Try Save diagnostics.", !m.ok);
     else if (m.kind === 'copied') {

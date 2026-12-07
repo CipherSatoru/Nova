@@ -46,6 +46,10 @@ pub(crate) fn init() {
     let env = |k: &str| std::env::var(k).ok();
     let s = session_from(env("XDG_SESSION_TYPE").as_deref(), env("WAYLAND_DISPLAY").as_deref());
     let _ = SESSION.set(s);
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // Avoid WebKit2GTK DMABUF GPU freezes/memory leaks on Linux XWayland (NVIDIA/Intel/AMD).
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     if s == Session::Wayland {
         if env("DISPLAY").is_some_and(|d| !d.is_empty()) {
             std::env::set_var("GDK_BACKEND", "x11");
@@ -53,6 +57,20 @@ pub(crate) fn init() {
             eprintln!("Nova needs XWayland on a Wayland session (no DISPLAY is set): windows can't be placed or kept on top without it");
         }
     }
+}
+
+/// Marks the transparent overlay as a Notification-type GTK window so GNOME extensions (e.g. Blur My Shell)
+/// never attach a desktop-wide window blur behind Nova's transparent canvas while keeping it floating above apps.
+pub(crate) fn configure_overlay(window: &tauri::WebviewWindow) {
+    let w = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        use gtk::prelude::GtkWindowExt;
+        if let Ok(gw) = w.gtk_window() {
+            gw.set_type_hint(gtk::gdk::WindowTypeHint::Notification);
+            gw.set_skip_taskbar_hint(true);
+            gw.set_skip_pager_hint(true);
+        }
+    });
 }
 
 fn trace() -> bool {
@@ -613,13 +631,395 @@ pub(crate) fn stop_screencast() {
     let _ = std::fs::remove_file(&p);
 }
 
+pub(crate) fn portal_sock_path() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("nova-portal-{}.sock", std::process::id()))
+}
+
+fn rd_token_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    Some(crate::data_root(&home).join("Data").join("portal-rd-token.txt"))
+}
+
+fn read_rd_token() -> Option<String> {
+    let p = rd_token_path()?;
+    std::fs::read_to_string(p).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+fn save_rd_token(token: &str) {
+    if token.trim().is_empty() {
+        return;
+    }
+    let Some(p) = rd_token_path() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if std::fs::write(&p, token).is_ok() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+struct RemoteDesktopState {
+    conn: zbus::Connection,
+    session_path: String,
+    stream_id: u32,
+}
+
+fn keysym_for_name(name: &str) -> Option<i32> {
+    match name {
+        "Return" | "Enter" => Some(0xff0d),
+        "Tab" => Some(0xff09),
+        "Escape" => Some(0xff1b),
+        "BackSpace" => Some(0xff08),
+        "Delete" => Some(0xffff),
+        "space" | " " => Some(0x0020),
+        "Up" => Some(0xff52),
+        "Down" => Some(0xff54),
+        "Left" => Some(0xff51),
+        "Right" => Some(0xff53),
+        "Home" => Some(0xff50),
+        "End" => Some(0xff57),
+        "Prior" | "Page_Up" => Some(0xff55),
+        "Next" | "Page_Down" => Some(0xff56),
+        "Control_L" | "ctrl" => Some(0xffe3),
+        "Shift_L" | "shift" => Some(0xffe1),
+        "Alt_L" | "alt" => Some(0xffe9),
+        "Super_L" | "super" => Some(0xffeb),
+        "F1" => Some(0xffbe), "F2" => Some(0xffbf), "F3" => Some(0xffc0), "F4" => Some(0xffc1),
+        "F5" => Some(0xffc2), "F6" => Some(0xffc3), "F7" => Some(0xffc4), "F8" => Some(0xffc5),
+        "F9" => Some(0xffc6), "F10" => Some(0xffc7), "F11" => Some(0xffc8), "F12" => Some(0xffc9),
+        "plus" => Some(0x002b), "minus" => Some(0x002d), "slash" => Some(0x002f),
+        "period" => Some(0x002e), "comma" => Some(0x002c),
+        s if s.chars().count() == 1 => {
+            let c = s.chars().next().unwrap() as u32;
+            if (0x20..=0x7e).contains(&c) { Some(c as i32) } else { Some((0x0100_0000 | c) as i32) }
+        }
+        _ => None,
+    }
+}
+
+async fn open_remotedesktop_session() -> Result<RemoteDesktopState, String> {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use futures_core::Stream;
+    use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant as V};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let err = |e: zbus::Error| e.to_string();
+    let conn = Connection::session().await.map_err(err)?;
+    let me = conn.unique_name().map(|n| n.to_string()).ok_or("no session bus name")?;
+    let rd = Proxy::new(&conn, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.RemoteDesktop").await.map_err(err)?;
+    let sc = Proxy::new(&conn, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.ScreenCast").await.map_err(err)?;
+    let next_req = |tag: &str| {
+        let tok = format!("nova_rd_{}_{}_{}", tag, std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+        let path = portal_request_path(&me, &tok);
+        (tok, path)
+    };
+
+    // 1. RemoteDesktop.CreateSession
+    let (tok1, req1_path) = next_req("create");
+    let req1 = Proxy::new(&conn, "org.freedesktop.portal.Desktop", req1_path, "org.freedesktop.portal.Request").await.map_err(err)?;
+    let mut ans1 = std::pin::pin!(req1.receive_signal("Response").await.map_err(err)?);
+    let sess_tok = format!("nova_rdsess_{}_{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+    let mut opts1: HashMap<&str, V> = HashMap::new();
+    opts1.insert("handle_token", V::from(tok1.as_str()));
+    opts1.insert("session_handle_token", V::from(sess_tok.as_str()));
+    let _: OwnedObjectPath = rd.call("CreateSession", &(opts1,)).await.map_err(|e| format!("RemoteDesktop unavailable ({e})"))?;
+    let m1 = within(Duration::from_secs(5), std::future::poll_fn(|cx| ans1.as_mut().poll_next(cx)))
+        .await.ok_or("RemoteDesktop CreateSession timed out")?.ok_or("RemoteDesktop CreateSession closed")?;
+    let (c1, r1): (u32, HashMap<String, OwnedVariant>) = m1.body().deserialize().map_err(err)?;
+    if c1 != 0 { return Err("RemoteDesktop session denied".into()); }
+    let session_path = r1.get("session_handle")
+        .and_then(|v| v.downcast_ref::<&str>().ok().map(str::to_owned).or_else(|| v.downcast_ref::<&zbus::wire::ObjectPath<'_>>().ok().map(|o| o.to_string())))
+        .ok_or("no RemoteDesktop session_handle")?;
+    let sess_obj = zbus::wire::ObjectPath::try_from(session_path.as_str()).map_err(|_| "bad session path".to_string())?;
+
+    // 2. RemoteDesktop.SelectDevices (KEYBOARD=1 | POINTER=2, persist_mode=2)
+    let (tok2, req2_path) = next_req("dev");
+    let req2 = Proxy::new(&conn, "org.freedesktop.portal.Desktop", req2_path, "org.freedesktop.portal.Request").await.map_err(err)?;
+    let mut ans2 = std::pin::pin!(req2.receive_signal("Response").await.map_err(err)?);
+    let mut opts2: HashMap<&str, V> = HashMap::new();
+    let saved = read_rd_token();
+    opts2.insert("handle_token", V::from(tok2.as_str()));
+    opts2.insert("types", V::from(3u32));
+    opts2.insert("persist_mode", V::from(2u32));
+    if let Some(ref rt) = saved { opts2.insert("restore_token", V::from(rt.as_str())); }
+    let _: OwnedObjectPath = rd.call("SelectDevices", &(&sess_obj, opts2)).await.map_err(err)?;
+    let m2 = within(Duration::from_secs(5), std::future::poll_fn(|cx| ans2.as_mut().poll_next(cx)))
+        .await.ok_or("SelectDevices timed out")?.ok_or("SelectDevices closed")?;
+    let (c2, _): (u32, HashMap<String, OwnedVariant>) = m2.body().deserialize().map_err(err)?;
+    if c2 != 0 { return Err("SelectDevices denied".into()); }
+
+    // 3. ScreenCast.SelectSources on the same session so absolute pointer coordinates map 1:1 to the monitor stream.
+    let (tok3, req3_path) = next_req("src");
+    let req3 = Proxy::new(&conn, "org.freedesktop.portal.Desktop", req3_path, "org.freedesktop.portal.Request").await.map_err(err)?;
+    let mut ans3 = std::pin::pin!(req3.receive_signal("Response").await.map_err(err)?);
+    let mut opts3: HashMap<&str, V> = HashMap::new();
+    opts3.insert("handle_token", V::from(tok3.as_str()));
+    opts3.insert("types", V::from(1u32));
+    opts3.insert("multiple", V::from(false));
+    opts3.insert("cursor_mode", V::from(2u32));
+    let _: OwnedObjectPath = sc.call("SelectSources", &(&sess_obj, opts3)).await.map_err(err)?;
+    let _ = within(Duration::from_secs(5), std::future::poll_fn(|cx| ans3.as_mut().poll_next(cx))).await;
+
+    // 4. RemoteDesktop.Start (silent once restore_token is saved; one-time permission grant otherwise)
+    let (tok4, req4_path) = next_req("start");
+    let req4 = Proxy::new(&conn, "org.freedesktop.portal.Desktop", req4_path, "org.freedesktop.portal.Request").await.map_err(err)?;
+    let mut ans4 = std::pin::pin!(req4.receive_signal("Response").await.map_err(err)?);
+    let mut opts4: HashMap<&str, V> = HashMap::new();
+    opts4.insert("handle_token", V::from(tok4.as_str()));
+    let _: OwnedObjectPath = rd.call("Start", &(&sess_obj, "", opts4)).await.map_err(err)?;
+    let m4 = within(Duration::from_secs(45), std::future::poll_fn(|cx| ans4.as_mut().poll_next(cx)))
+        .await.ok_or("RemoteDesktop Start timed out")?.ok_or("RemoteDesktop Start cancelled")?;
+    let (c4, r4): (u32, HashMap<String, OwnedVariant>) = m4.body().deserialize().map_err(err)?;
+    if c4 != 0 { return Err("RemoteDesktop permission denied".into()); }
+    if let Some(rt) = r4.get("restore_token").and_then(|v| v.downcast_ref::<&str>().ok()) {
+        save_rd_token(rt);
+    }
+    let stream_id = r4.get("streams")
+        .and_then(|v| v.downcast_ref::<&zbus::wire::Array<'_>>().ok())
+        .and_then(|arr| arr.iter().next())
+        .and_then(|el| el.downcast_ref::<&zbus::wire::Structure<'_>>().ok())
+        .and_then(|st| st.fields().first())
+        .and_then(|f| f.downcast_ref::<u32>().ok())
+        .unwrap_or(0);
+    Ok(RemoteDesktopState { conn, session_path, stream_id })
+}
+
+async fn run_portal_op(rd_state: &RemoteDesktopState, req: &Value) -> Result<(), String> {
+    use std::collections::HashMap;
+    use zbus::{Proxy, Variant as V};
+    let err = |e: zbus::Error| e.to_string();
+    let rd = Proxy::new(&rd_state.conn, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.RemoteDesktop").await.map_err(err)?;
+    let sess = zbus::wire::ObjectPath::try_from(rd_state.session_path.as_str()).map_err(|_| "bad session".to_string())?;
+    let empty: HashMap<&str, V> = HashMap::new();
+    match req.get("op").and_then(Value::as_str).unwrap_or("") {
+        "move" => {
+            if rd_state.stream_id == 0 { return Err("no stream".into()); }
+            let x = req.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let y = req.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let _: () = rd.call("NotifyPointerMotionAbsolute", &(&sess, &empty, rd_state.stream_id, x, y)).await.map_err(err)?;
+        }
+        "click" => {
+            if rd_state.stream_id == 0 { return Err("no stream".into()); }
+            let x = req.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let y = req.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let btn = match req.get("button").and_then(Value::as_i64).unwrap_or(1) { 2 => 274i32, 3 => 273i32, _ => 272i32 };
+            let count = req.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 3);
+            let _: () = rd.call("NotifyPointerMotionAbsolute", &(&sess, &empty, rd_state.stream_id, x, y)).await.map_err(err)?;
+            std::thread::sleep(Duration::from_millis(18));
+            for _ in 0..count {
+                let _: () = rd.call("NotifyPointerButton", &(&sess, &empty, btn, 1u32)).await.map_err(err)?;
+                std::thread::sleep(Duration::from_millis(22));
+                let _: () = rd.call("NotifyPointerButton", &(&sess, &empty, btn, 0u32)).await.map_err(err)?;
+                std::thread::sleep(Duration::from_millis(22));
+            }
+        }
+        "scroll" => {
+            if rd_state.stream_id != 0 {
+                let x = req.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+                let y = req.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+                let _: Result<(), _> = rd.call("NotifyPointerMotionAbsolute", &(&sess, &empty, rd_state.stream_id, x, y)).await;
+            }
+            let dir = req.get("direction").and_then(Value::as_str).unwrap_or("down");
+            let amt = req.get("amount").and_then(Value::as_i64).unwrap_or(4).clamp(1, 30) as i32;
+            let (axis, steps) = match dir {
+                "up" => (0u32, -amt),
+                "left" => (1u32, -amt),
+                "right" => (1u32, amt),
+                _ => (0u32, amt),
+            };
+            let _: () = rd.call("NotifyPointerAxisDiscrete", &(&sess, &empty, axis, steps)).await.map_err(err)?;
+        }
+        "key" => {
+            let mods: Vec<i32> = req.get("mods").and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|v| v.as_str().and_then(keysym_for_name)).collect())
+                .unwrap_or_default();
+            let ks = req.get("key").and_then(Value::as_str).and_then(keysym_for_name).ok_or("unknown keysym")?;
+            for m in &mods { let _: Result<(), _> = rd.call("NotifyKeyboardKeysym", &(&sess, &empty, *m, 1u32)).await; }
+            let _: () = rd.call("NotifyKeyboardKeysym", &(&sess, &empty, ks, 1u32)).await.map_err(err)?;
+            std::thread::sleep(Duration::from_millis(16));
+            let _: () = rd.call("NotifyKeyboardKeysym", &(&sess, &empty, ks, 0u32)).await.map_err(err)?;
+            for m in mods.iter().rev() { let _: Result<(), _> = rd.call("NotifyKeyboardKeysym", &(&sess, &empty, *m, 0u32)).await; }
+        }
+        "type" => {
+            let text = req.get("text").and_then(Value::as_str).unwrap_or("");
+            for ch in text.chars() {
+                let name = if ch == '\n' { "Return".to_string() } else if ch == '\t' { "Tab".to_string() } else { ch.to_string() };
+                if let Some(ks) = keysym_for_name(&name) {
+                    let _: Result<(), _> = rd.call("NotifyKeyboardKeysym", &(&sess, &empty, ks, 1u32)).await;
+                    let _: Result<(), _> = rd.call("NotifyKeyboardKeysym", &(&sess, &empty, ks, 0u32)).await;
+                }
+            }
+        }
+        _ => return Err("unknown op".into()),
+    }
+    Ok(())
+}
+
+/// Starts a private Unix socket server (`0o600`) that lets `hands-linux.mjs` inject compositor-native
+/// Wayland mouse & keyboard input via XDG `RemoteDesktop` portal on GNOME (Mutter) and KDE (KWin).
+pub(crate) fn start_portal_input_server() {
+    if session() != Session::Wayland {
+        return;
+    }
+    let sock = portal_sock_path();
+    let _ = std::fs::remove_file(&sock);
+    let Ok(listener) = std::os::unix::net::UnixListener::bind(&sock) else { return };
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
+    }
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Write};
+        let mut rd_state: Option<RemoteDesktopState> = None;
+        let mut rd_blocked_until: Option<std::time::Instant> = None;
+        for stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut reader = std::io::BufReader::new(&stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                continue;
+            }
+            let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
+            if rd_state.is_none() {
+                if rd_blocked_until.is_some_and(|t| std::time::Instant::now() < t) {
+                    let _ = (&stream).write_all(b"{\"ok\":false}\n");
+                    continue;
+                }
+                match zbus::block_on(open_remotedesktop_session()) {
+                    Ok(s) => rd_state = Some(s),
+                    Err(e) => {
+                        eprintln!("RemoteDesktop portal: {e}");
+                        rd_blocked_until = Some(std::time::Instant::now() + Duration::from_secs(60));
+                        let _ = (&stream).write_all(b"{\"ok\":false}\n");
+                        continue;
+                    }
+                }
+            }
+            let ok = if let Some(ref st) = rd_state {
+                match zbus::block_on(run_portal_op(st, &req)) {
+                    Ok(()) => true,
+                    Err(_) => {
+                        rd_state = None;
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+            let _ = (&stream).write_all(if ok { b"{\"ok\":true}\n" } else { b"{\"ok\":false}\n" });
+        }
+    });
+}
+
+fn to_gnome_binding(accel: &str) -> Option<String> {
+    let parts: Vec<&str> = accel.split('+').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() { return None; }
+    let mut out = String::new();
+    for p in &parts[..parts.len() - 1] {
+        match *p {
+            "Control" => out.push_str("<Control>"),
+            "Alt" => out.push_str("<Alt>"),
+            "Shift" => out.push_str("<Shift>"),
+            "Command" | "Super" => out.push_str("<Super>"),
+            _ => return None,
+        }
+    }
+    let last = *parts.last().unwrap();
+    let key = if let Some(c) = last.strip_prefix("Key") {
+        c.to_ascii_lowercase()
+    } else if let Some(d) = last.strip_prefix("Digit") {
+        d.to_owned()
+    } else {
+        match last {
+            "Space" => "space".to_owned(),
+            "Backquote" => "grave".to_owned(),
+            "Minus" => "minus".to_owned(),
+            "Equal" => "equal".to_owned(),
+            "BracketLeft" => "bracketleft".to_owned(),
+            "BracketRight" => "bracketright".to_owned(),
+            "Backslash" => "backslash".to_owned(),
+            "Semicolon" => "semicolon".to_owned(),
+            "Quote" => "apostrophe".to_owned(),
+            "Comma" => "comma".to_owned(),
+            "Period" => "period".to_owned(),
+            "Slash" => "slash".to_owned(),
+            other => other.to_owned(),
+        }
+    };
+    out.push_str(&key);
+    Some(out)
+}
+
+/// Syncs Nova's customizable shortcuts into GNOME's native custom-keybindings (`gsettings`) on Wayland,
+/// preserving any existing user custom keybindings.
+pub(crate) fn sync_wayland_shortcuts(msg: &Value) {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_ascii_lowercase();
+    if !desktop.contains("gnome") {
+        return;
+    }
+    let launch = launch_command();
+    let entries: [(&str, &str, &str); 5] = [
+        ("summon", "Nova: Show or hide", "--summon"),
+        ("ask", "Nova: Type to ask", "--ask"),
+        ("talkKey", "Nova: Talk / Live call", "--talk"),
+        ("list", "Nova: Reminders list", "--list"),
+        ("panel", "Nova: Open Settings", "--panel"),
+    ];
+    let msg = msg.clone();
+    std::thread::spawn(move || {
+        let base_schema = "org.gnome.settings-daemon.plugins.media-keys";
+        let item_schema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
+        let Ok(cur) = std::process::Command::new("gsettings").args(["get", base_schema, "custom-keybindings"]).output() else { return };
+        if !cur.status.success() { return; }
+        let raw = String::from_utf8_lossy(&cur.stdout);
+        let mut paths: Vec<String> = raw.split('\'')
+            .enumerate()
+            .filter_map(|(i, s)| if i % 2 == 1 && !s.is_empty() { Some(s.to_owned()) } else { None })
+            .collect();
+        let mut changed = false;
+        for (field, label, flag) in entries {
+            let Some(accel) = msg.get(field).and_then(Value::as_str) else { continue };
+            let slot_path = format!("/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nova-{}/", field.to_ascii_lowercase());
+            if accel.trim().is_empty() {
+                let before = paths.len();
+                paths.retain(|p| p != &slot_path);
+                if paths.len() != before { changed = true; }
+                continue;
+            }
+            let Some(binding) = to_gnome_binding(accel) else { continue };
+            if !paths.iter().any(|p| p == &slot_path) {
+                paths.push(slot_path.clone());
+                changed = true;
+            }
+            let target = format!("{item_schema}:{slot_path}");
+            let cmd = format!("{launch} {flag}");
+            let _ = std::process::Command::new("gsettings").args(["set", &target, "name", label]).status();
+            let _ = std::process::Command::new("gsettings").args(["set", &target, "command", &cmd]).status();
+            let _ = std::process::Command::new("gsettings").args(["set", &target, "binding", &binding]).status();
+        }
+        if changed {
+            let arr = if paths.is_empty() {
+                "@as []".to_owned()
+            } else {
+                format!("[{}]", paths.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", "))
+            };
+            let _ = std::process::Command::new("gsettings").args(["set", base_schema, "custom-keybindings", &arr]).status();
+        }
+    });
+}
+
 const PY_PIPEWIRE_WORKER: &str = r#"
 import gi, os, sys, time
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 Gst.init(None)
 node_id, out_path = sys.argv[1], sys.argv[2]
-pipe_desc = f'pipewiresrc fd=0 path={node_id} do-timestamp=true ! videoconvert ! videoscale ! video/x-raw,width=[1,1280] ! jpegenc quality=80 ! appsink name=sink max-buffers=1 drop=true sync=false'
+pipe_desc = f'pipewiresrc fd=0 path={node_id} do-timestamp=true ! videorate ! video/x-raw,framerate=2/1 ! videoconvert ! videoscale ! video/x-raw,width=[1,1568] ! jpegenc quality=82 ! appsink name=sink max-buffers=1 drop=true sync=false'
 pipe = Gst.parse_launch(pipe_desc)
 sink = pipe.get_by_name("sink")
 pipe.set_state(Gst.State.PLAYING)
@@ -629,10 +1029,10 @@ wrote_first = False
 try:
     bus = pipe.get_bus()
     while True:
-        sample = sink.emit("try-pull-sample", 400_000_000)
+        sample = sink.emit("try-pull-sample", 600_000_000)
         if sample:
             now = time.monotonic()
-            if not wrote_first or (now - last_w) >= 0.85:
+            if not wrote_first or (now - last_w) >= 0.25:
                 buf = sample.get_buffer()
                 ok, info = buf.map(Gst.MapFlags.READ)
                 if ok:
@@ -1048,7 +1448,7 @@ fn exec_quoted(path: &str) -> Option<String> {
 /// The XDG autostart entry that starts Nova when the user logs in.
 fn autostart_entry(program: &str) -> Option<String> {
     let exec = exec_quoted(program)?;
-    Some(format!("[Desktop Entry]\nType=Application\nName=Nova\nComment=AI desktop companion\nExec={exec}\nIcon=nova\nTerminal=false\nX-GNOME-Autostart-enabled=true\nX-GNOME-Autostart-Delay=8\n"))
+    Some(format!("[Desktop Entry]\nType=Application\nName=Nova\nComment=AI desktop companion\nExec={exec}\nIcon=nova\nStartupWMClass=nova\nTerminal=false\nX-GNOME-Autostart-enabled=true\nX-GNOME-Autostart-Delay=8\n"))
 }
 
 /// Whether an autostart entry is switched on: desktops' own "startup apps" settings switch one off by adding

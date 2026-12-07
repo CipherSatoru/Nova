@@ -95,11 +95,22 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
       audioOut = false; said = ''; heard = ''; userTurn = true; turn++;
       setState('listening');
     }
+    const mergeCaption = (prev, next) => {
+      if (!next) return prev;
+      if (!prev) return next;
+      if (next === prev) return prev;
+      if (next.startsWith(prev)) return next;
+      const norm = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      const pn = norm(prev), nn = norm(next);
+      // Revised cumulative transcript (punctuation/spacing updated): replace instead of doubling.
+      if (pn && nn && (nn.startsWith(pn) || (nn.length >= pn.length * 0.8 && pn.startsWith(nn.slice(0, Math.min(pn.length, 24)))))) return next;
+      if (pn && nn && pn.endsWith(nn) && nn.length >= 6) return prev;
+      return prev + next;
+    };
     if (c.inputTranscription?.text) {
-      const t = c.inputTranscription.text;
-      if (t !== heard) {
-        if (heard && t.startsWith(heard)) heard = t;
-        else heard += t;
+      const merged = mergeCaption(heard, c.inputTranscription.text);
+      if (merged !== heard) {
+        heard = merged;
         emit({ type: 'caption', who: 'user', text: heard, done: false });
       }
     }
@@ -113,10 +124,9 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     // Thinking starts with her first output that isn't already her voice (or a tool call), never while they still talk.
     if (live.state === 'listening' && (c.modelTurn?.parts?.length || c.outputTranscription?.text)) setState('thinking');
     if (c.outputTranscription?.text) {
-      const t = c.outputTranscription.text;
-      if (t !== said) {
-        if (said && t.startsWith(said)) said = t;
-        else said += t;
+      const merged = mergeCaption(said, c.outputTranscription.text);
+      if (merged !== said) {
+        said = merged;
         emit({ type: 'caption', who: 'nova', text: said, done: false });
       }
     }

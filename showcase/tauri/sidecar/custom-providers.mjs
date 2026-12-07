@@ -111,13 +111,15 @@ export const seesImagesCustom = (provider, id) => {
   return m ? !!m.supportsImages : true;
 };
 
+const THINKING_RE = /(claude|opus|sonnet|gpt-5|o1|o3|o4|gemini-2\.5|gemini-3|deepseek-r1|deepseek-reasoner|qwq|qwen3|nemotron|kimi-k2|thinking|reasoning)/i;
+const BIG_OUT_RE = /(claude|opus|sonnet|gpt-5|gpt-4\.1|gemini-2\.5|gemini-3|deepseek|qwen|nemotron|kimi)/i;
 const toRuntimeModel = (provider, m) => ({
   id: m.id,
   name: m.name,
   provider,
   contextWindow: m.contextWindow ?? 128_000,
-  maxOutputTokens: m.maxOutputTokens ?? 8192,
-  supportsThinking: false,
+  maxOutputTokens: m.maxOutputTokens ?? (BIG_OUT_RE.test(m.id) ? 32_768 : 16_384),
+  supportsThinking: m.supportsThinking ?? THINKING_RE.test(m.id),
   supportsImages: !!m.supportsImages,
   supportsVideo: false,
   costTier: 'low',

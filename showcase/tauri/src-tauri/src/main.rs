@@ -892,21 +892,30 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
     if let Some(w) = &existing {
         let minimized = w.is_minimized().unwrap_or(false);
         if w.is_visible().unwrap_or(false) && !minimized {
-            // On its way out: a toggle lets it go, an open brings it back.
+            // On its way out: a toggle lets it go, an open brings it back and raises/focuses it (e.g. clicking the pinned dock icon).
             let closing = PANEL_CLOSING.load(Ordering::SeqCst);
-            if toggle || !closing {
-                if toggle && !closing {
+            if toggle {
+                if !closing {
                     hide_panel(app, "icon");
                 }
                 return;
             }
-            PANEL_GEN.fetch_add(1, Ordering::SeqCst);
-            PANEL_CLOSING.store(false, Ordering::SeqCst);
-            let _ = w.eval(panel_open_js());
+            if closing {
+                PANEL_GEN.fetch_add(1, Ordering::SeqCst);
+                PANEL_CLOSING.store(false, Ordering::SeqCst);
+                let _ = w.eval(panel_open_js());
+            }
+            #[cfg(target_os = "linux")]
+            let _ = w.set_skip_taskbar(false);
+            let _ = w.show();
             let _ = w.set_focus();
+            activate_window(app, PANEL_LABEL);
+            sync_modal_layers(app);
             return;
         }
         if minimized {
+            #[cfg(target_os = "linux")]
+            let _ = w.set_skip_taskbar(false);
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
@@ -1007,6 +1016,8 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
     PANEL_DIALOG_HOLD.store(false, Ordering::SeqCst);
     PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
     let _ = w.eval(panel_open_js());
+    #[cfg(target_os = "linux")]
+    let _ = w.set_skip_taskbar(false);
     let _ = w.show();
     let _ = w.set_focus();
     activate_window(app, PANEL_LABEL);
@@ -1362,6 +1373,7 @@ fn build_overlays(app: &AppHandle) -> tauri::Result<()> {
         w.set_ignore_cursor_events(true)?;
         #[cfg(target_os = "linux")]
         {
+            linux::configure_overlay(&w);
             linux::configure_webview(&w);
             if unmanaged {
                 linux::set_unmanaged(&w, true, false);
@@ -1685,24 +1697,34 @@ fn pump_cursor(app: AppHandle) {
     let mut last_raw = (f64::NAN, f64::NAN);
     let mut was_down = false;
     let mut tap = tap::Tap::new();
+    let mut idle_ticks: u32 = 0;
     thread::spawn(move || loop {
-        // A steady 8 ms beat (sleep alone drifts and bunches samples up).
-        next += Duration::from_millis(8);
+        let chord = WRITE_CHORD.load(Ordering::Relaxed);
+        let ink_wait = INK_WAIT.load(Ordering::Relaxed);
+        // On Wayland, cursor_position can't track other apps; sleep 100ms when idle instead of spinning at 125 Hz.
+        #[cfg(target_os = "linux")]
+        let wayland_idle = linux::session() == linux::Session::Wayland && chord == 0 && !ink_wait;
+        #[cfg(not(target_os = "linux"))]
+        let wayland_idle = false;
+        let beat_ms = if wayland_idle { 100 } else if idle_ticks > 60 && chord == 0 && !ink_wait { 32 } else { 8 };
+        next += Duration::from_millis(beat_ms);
         let now = std::time::Instant::now();
         if next > now {
             thread::sleep(next - now);
         } else {
             next = now;
         }
+        if wayland_idle {
+            continue;
+        }
         n = n.wrapping_add(1);
         // The type-to-ask shortcut: a quick tap of its two modifier keys. Not while the setup guide is open (its
         // Shortcuts step is where the pair is picked, and its chat has a field of its own).
-        let chord = WRITE_CHORD.load(Ordering::Relaxed);
         if chord != 0 && tap.step(chord, mods_down(), other_input_down, start.elapsed().as_millis() as u64) && !ONBOARDING.load(Ordering::Relaxed) {
             to_sidecar(&app, &json!({ "type": "write_tap" }));
         }
         // A drawing waits for a click: report each press (where, when) to the overlays, which check it hit the mark.
-        if INK_WAIT.load(Ordering::Relaxed) {
+        if ink_wait {
             let down = left_button_down();
             if down && !was_down {
                 if let Ok(raw) = app.cursor_position() {
@@ -1740,8 +1762,10 @@ fn pump_cursor(app: AppHandle) {
         let Ok(raw) = app.cursor_position() else { continue };
         // Cursor still: nothing new to send, so skip the per-window lookups (each is a main-thread round trip).
         if (raw.x, raw.y) == last_raw && n % 240 != 1 {
+            idle_ticks = idle_ticks.saturating_add(1);
             continue;
         }
+        idle_ticks = 0;
         last_raw = (raw.x, raw.y);
         let cur = cursor_from_raw(raw.x, raw.y, primary_scale);
         for (label, w) in app.webview_windows() {
@@ -2039,11 +2063,20 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         }
         Some("onboarding") => open_onboarding(app, msg.get("mode").and_then(Value::as_str)),
         Some("keybinds") => {
-            for (slot, which) in [(0usize, "summon"), (1, "snap"), (2, "list")] {
-                if let Some(accel) = msg.get(which).and_then(Value::as_str) {
-                    if let Err(e) = set_hotkey(slot, accel) {
-                        eprintln!("{which} shortcut {accel}: {e}");
-                        to_sidecar(app, &json!({ "type": "keybind_error", "which": which, "accel": accel, "error": e }));
+            #[cfg(target_os = "linux")]
+            let is_wayland = linux::session() == linux::Session::Wayland;
+            #[cfg(not(target_os = "linux"))]
+            let is_wayland = false;
+            if is_wayland {
+                #[cfg(target_os = "linux")]
+                linux::sync_wayland_shortcuts(&msg);
+            } else {
+                for (slot, which) in [(0usize, "summon"), (1, "snap"), (2, "list"), (3, "ask"), (4, "talkKey"), (5, "panel")] {
+                    if let Some(accel) = msg.get(which).and_then(Value::as_str) {
+                        if let Err(e) = set_hotkey(slot, accel) {
+                            eprintln!("{which} shortcut {accel}: {e}");
+                            to_sidecar(app, &json!({ "type": "keybind_error", "which": which, "accel": accel, "error": e }));
+                        }
                     }
                 }
             }
@@ -2107,6 +2140,13 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         // The panel's mic picker: ask for the list, and pass on the pick (an id from it, or "" for automatic).
         Some("voice_mics") => to_voice(app, &json!({ "cmd": "mics" })),
         Some("voice_mic") => to_voice(app, &json!({ "cmd": "mic", "id": msg.get("id").and_then(Value::as_str).unwrap_or("") })),
+        Some("voice_reload") => {
+            if let Some(dir) = msg.get("model").and_then(Value::as_str) {
+                *app.state::<VoiceModel>().0.lock().unwrap() = Some(dir.to_owned());
+                start_voice(app);
+                to_voice(app, &json!({ "cmd": "reload_model", "model": dir }));
+            }
+        }
         Some("voice_config") => {
             if let Some(dir) = msg.get("model").and_then(Value::as_str) {
                 *app.state::<VoiceModel>().0.lock().unwrap() = Some(dir.to_owned());
@@ -2246,14 +2286,21 @@ fn main() {
             snapshot::watch_screenshots(app.handle().clone());
             #[cfg(target_os = "macos")]
             fullscreen::watch(app.handle().clone());
+            #[cfg(target_os = "linux")]
+            linux::start_portal_input_server();
             spawn_sidecar(app.handle());
             // First-launch CLI flags: --ask, --list, --talk, --panel (second_launch handles re-launches).
+            // On Linux, a manual click on the pinned dock/menu icon (plain launch, no --autostart) opens Nova's panel.
             let cli_args: Vec<String> = std::env::args().collect();
+            let is_autostart = cli_args.iter().any(|a| a == "--autostart");
             match cli_action(&cli_args) {
                 Some("ask") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "ask" })),
                 Some("panel") => show_panel(app.handle(), None, false),
                 Some("list") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "list" })),
                 Some("talk") if cfg!(target_os = "linux") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "talk" })),
+                None if cfg!(target_os = "linux") && !is_autostart && std::env::var_os("NOVA_DATA_DIR").is_none() => {
+                    show_panel(app.handle(), None, false);
+                }
                 _ => {}
             }
             Ok(())
