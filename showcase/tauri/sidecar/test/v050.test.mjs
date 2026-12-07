@@ -10,7 +10,7 @@ import { createLive } from '../live.mjs';
 import { SILENT_TOOLS, createLiveBrain, liveDeclarations } from '../livebrain.mjs';
 import { HEADLESS_LOOP_MESSAGE, guardTools } from '../loopguard.mjs';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-v050-'));
+const tmp = fs.mkdtempSync(path.join(os.homedir(), '.nova-v050-test-'));
 try {
   // 1. Surgical coding tools: edit_file, find_files, read_file line ranges, remember_fact, update_fact, search_memory
   const proj = path.join(tmp, 'repo');
