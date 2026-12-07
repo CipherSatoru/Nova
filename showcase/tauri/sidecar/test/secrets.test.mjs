@@ -124,7 +124,7 @@ assert.equal((await runInput('/no/such/binary', [])).code, -1);
     await store.set('gemini', 'sk-kde-fallback');
     const encFile = path.join(dataDir, 'secrets.enc.json');
     assert.equal(fs.existsSync(encFile), true);
-    assert.equal(fs.statSync(encFile).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(encFile).mode & 0o777, 0o600);
     assert.equal(await store.get('gemini'), 'sk-kde-fallback');
     await store.delete('gemini');
     assert.equal(await store.get('gemini'), null);

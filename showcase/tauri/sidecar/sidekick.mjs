@@ -2820,7 +2820,7 @@ function onVoice(m) {
     onSpoken(m.text.trim(), m.area);
   }
   else if (m.type === 'voice_state' && m.state === 'idle' && snap?.waitingVoice) snap.waitingVoice = false;
-  else if (m.type === 'voice_ready') { micPick(); liveCall.hangUp('helper'); voiceConfig(); if (WAKE_OK) send({ type: 'wake_hold', on: wakeHeld }); } // a restarted helper has no call mic and none of the settings (the live mode among them)
+  else if (m.type === 'voice_ready') { micPick(); liveCall.hangUp('helper'); voiceConfig(); if (WAKE_OK) send({ type: 'wake_hold', on: wakeHeld }); if (NEEDS_MODEL && !voiceReady() && !process.env.NOVA_TEST_SECRETS && (config.wakeWord || (config.voice && voiceModeOf(config) !== 'live'))) getVoiceModel(); } // a restarted helper has no call mic and none of the settings (the live mode among them)
   else if (m.type === 'wake_status' && m.reason === 'model_missing' && NEEDS_MODEL && !voiceReady()) getVoiceModel();
   else if (m.type === 'voice_mics') { mics = cleanMics(m); panel(); }
   else if (m.type === 'voice_lang') { langInfo = { id: String(m.id ?? ''), engine: String(m.engine ?? ''), online: !!m.online }; logLine('speech_lang', langInfo); panel(); }
@@ -3384,7 +3384,7 @@ async function onGuide(m) {
   else if (m.type === 'ob_brain') obBrain(m);
   else if (m.type === 'ob_lite') { config.lite = !!m.on; saveConfig(); agentStale = true; menu(); obState(); }
   else if (m.type === 'ob_autolisten') { config.autoListen = !!m.on; saveConfig(); menu(); obState(); }
-  else if (m.type === 'ob_wake' && WAKE_OK) { config.wakeWord = !!m.on; saveConfig(); agentStale = true; voiceConfig(); if (config.wakeWord && !voiceModelReady) getVoiceModel(); menu(); obState(); }
+  else if (m.type === 'ob_wake' && WAKE_OK) { config.wakeWord = !!m.on; saveConfig(); agentStale = true; voiceConfig(); if (config.wakeWord && NEEDS_MODEL && !voiceReady() && !process.env.NOVA_TEST_SECRETS) getVoiceModel(); menu(); obState(); }
   else if (m.type === 'ob_voice_model') getVoiceModel();
   else if (m.type === 'ob_look') setLook(m.look);
   else if (m.type === 'ob_size' && SIZES.some(([s]) => s === m.size)) { config.size = m.size; saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
@@ -3704,10 +3704,6 @@ midnightClean();
 setTimeout(() => checkUpdates(), 20_000);
 setInterval(() => checkUpdates(), 6 * 3600_000);
 voiceConfig();
-// Auto-resume or start Parakeet download when wake word or Classic voice is enabled so wake never stalls silently.
-if (NEEDS_MODEL && !voiceReady() && (config.wakeWord || (config.voice && voiceModeOf(config) !== 'live'))) {
-  setTimeout(() => getVoiceModel(), 2500).unref?.();
-}
 refreshCodex(); // the crew's Codex slots count only once the CLI is checked, so check now, not just when the panel opens
 // First run (or setup never finished): open the guide.
 // v2 added the "Control apps" (Accessibility) permission: people who finished setup before that
