@@ -439,16 +439,21 @@ export function createNovaBrowser({
         throw new Error('No Chromium-based browser found (install Chrome, Chromium, Brave, or Edge, or set NOVA_BROWSER_BIN).');
       }
       fs.mkdirSync(profileDir, { recursive: true });
-      const activePortFile = path.join(profileDir, 'DevToolsActivePort');
+      const resolvedProfile = (fs.realpathSync.native ?? fs.realpathSync)(profileDir);
+      const activePortFile = path.join(resolvedProfile, 'DevToolsActivePort');
       try { fs.unlinkSync(activePortFile); } catch {}
       const args = [
+        `--user-data-dir=${resolvedProfile}`,
         '--remote-debugging-port=0',
-        `--user-data-dir=${profileDir}`,
         `--window-size=${width},${height}`,
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-features=Translate',
         '--disable-popup-blocking',
+        '--disable-sync',
+        '--disable-default-apps',
+        ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+        ...(process.platform === 'linux' ? ['--password-store=basic'] : []),
         ...(headless ? ['--headless=new', '--disable-gpu', '--disable-dev-shm-usage', '--no-sandbox'] : ['--new-window']),
         ...(!headless && process.platform === 'linux' && (process.getuid?.() === 0 || process.env.CI) ? ['--no-sandbox'] : []),
         'about:blank',
