@@ -1,6 +1,16 @@
 {
   "updates": [
     {
+      "version": "0.6.0",
+      "date": "2026-12-08",
+      "items": [
+        { "kind": "new", "title": "Dedicated visible Nova Browser", "text": "Opens her own visible browser with vision and exact clicks without hijacking yours." },
+        { "kind": "new", "title": "Click in anytime to help Nova", "text": "Watch Nova browse, step in for logins or CAPTCHAs, and let her resume on that tab." },
+        { "kind": "fixed", "title": "Rock-solid Settings panel", "text": "Fixes Linux panel flicker, WebKit glitches, dropdown focus-loss and rapid redraws." },
+        { "kind": "fixed", "title": "Reliable Gemini Live tool calls", "text": "Fixes Live tool schemas and prompts so Live reliably calls browser, web and app tools." }
+      ]
+    },
+    {
       "version": "0.5.0",
       "date": "2026-12-04",
       "items": [
@@ -500,13 +510,6 @@
       "items": [
         { "kind": "improved", "title": "Replies start sooner", "text": "I cut the wait before Roamies starts talking, and gave each voice more variety." },
         { "kind": "improved", "title": "Photo cards fit", "text": "Photo cards now size themselves to the picture." }
-      ]
-    },
-    {
-      "version": "0.1.22",
-      "date": "2026-11-08",
-      "items": [
-        { "kind": "fixed", "title": "Stop really stops", "text": "After you hit Stop, leftover tool labels no longer hang around." }
       ]
     }
   ]

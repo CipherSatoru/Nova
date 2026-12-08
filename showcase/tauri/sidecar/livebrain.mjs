@@ -13,17 +13,48 @@ import { unknownToolMessage } from '@kenkaiiii/gg-agent';
 import { createLive, val } from './live.mjs';
 import { SLOW_TOOLS } from './tools.mjs';
 
-export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. To wave, celebrate, react with your body, come to the cursor, hide, or change your look or size on screen, call animate_nova instead of writing tags. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly right away. Never say you don't know something about them before looking it up with your tools (their second brain, if they have one). Reply in the language they're speaking and keep that one language for the whole call: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English.`;
+export const LIVE_GUIDANCE = `You're in a live voice call: everything you say is heard out loud, the moment you say it, and they can cut in any time. Talk like on the phone: one to three short sentences, plain words, contractions. No markdown, lists, emoji, links, code, file paths, bracketed cues or tags like [happy]: they'd be read aloud. You DO have full live tool calling in this call — including your own dedicated visible browser (browser_open, browser_snapshot, browser_click, browser_type, browser_scroll, browser_key, browser_tabs, browser_handoff), web_search, web_fetch, take_screenshot, read_window, act_in_app, draw, animate_nova, remember_commitment, remember_fact, search_memory, file/code tools (read_file, find_files, search_files, edit_file, write_file, run_command), MCP connections, and send_agent. NEVER say you don't have tool calls or can't perform actions: call the matching tool right away! For any website or web task, prefer your own visible Nova Browser (browser_open / browser_click / browser_type / browser_snapshot) instead of hijacking the user's personal browser, and call browser_handoff whenever they need to log in or help. To wave, celebrate, react with your body, come to the cursor, hide, or change your look or size on screen, call animate_nova instead of writing tags. Name the site, file or app instead. Before anything slow (the web, a page, the screen, an app, a command), say a short beat like "On it, one sec." and keep talking with them while it runs. When a result comes back, tell them briefly right away. Never say you don't know something about them before looking it up with your tools (search_memory or their second brain, if they have one). Reply in the language they're speaking and keep that one language for the whole call: never switch because a bit of audio was unclear or sounded foreign, only when they clearly switch themselves. If you're not sure, use English.`;
 
 /** Side-effect UI tools that should execute without prompting Gemini Live to generate a second spoken turn. */
 export const SILENT_TOOLS = new Set(['animate_nova', 'plan_steps']);
+
+/** Strips JSON Schema keywords that Gemini Live v1alpha rejects or mishandles (additionalProperties, $schema, unions, bounds). */
+export function cleanLiveSchema(node) {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(cleanLiveSchema);
+  if (Array.isArray(node.anyOf) && node.anyOf.length) {
+    const pick = node.anyOf.find((x) => x && x.type && x.type !== 'null') ?? node.anyOf[0];
+    return cleanLiveSchema({ ...pick, ...(node.description ? { description: node.description } : {}) });
+  }
+  if (Array.isArray(node.oneOf) && node.oneOf.length) {
+    const pick = node.oneOf.find((x) => x && x.type && x.type !== 'null') ?? node.oneOf[0];
+    return cleanLiveSchema({ ...pick, ...(node.description ? { description: node.description } : {}) });
+  }
+  const DROP = new Set(['$schema', 'additionalProperties', 'default', 'minItems', 'maxItems', 'minLength', 'maxLength', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'propertyNames', 'const']);
+  const out = {};
+  for (const [k, v] of Object.entries(node)) {
+    if (DROP.has(k) || v === undefined) continue;
+    if (k === 'properties' && v && typeof v === 'object') {
+      const props = {};
+      for (const [pk, pv] of Object.entries(v)) props[pk] = cleanLiveSchema(pv);
+      out.properties = props;
+    } else if (k === 'items') {
+      out.items = cleanLiveSchema(v);
+    } else if (k === 'type' && Array.isArray(v)) {
+      out.type = v.find((t) => t !== 'null') ?? 'string';
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
 
 /** The tools as Live function declarations: [{functionDeclarations}] for the session's config.tools. */
 export function liveDeclarations(tools, slow = SLOW_TOOLS) {
   const functionDeclarations = [];
   for (const t of tools) {
     let schema;
-    try { schema = resolveToolSchema(t); } catch { continue; } // unconvertible schema: left out
+    try { schema = cleanLiveSchema(resolveToolSchema(t)); } catch { continue; } // unconvertible schema: left out
     const nonBlocking = slow.has(t.name) || SILENT_TOOLS.has(t.name);
     functionDeclarations.push({ name: t.name, description: t.description, parametersJsonSchema: schema, ...(nonBlocking ? { behavior: 'NON_BLOCKING' } : {}) });
   }

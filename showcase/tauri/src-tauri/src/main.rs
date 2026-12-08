@@ -877,6 +877,7 @@ pub(crate) fn hide_panel(app: &AppHandle, why: &'static str) {
         PANEL_CLOSING.store(false, Ordering::SeqCst);
         PANEL_PINNED.store(false, Ordering::SeqCst);
         if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+            #[cfg(not(target_os = "linux"))]
             let _ = w.set_skip_taskbar(true);
             let _ = w.hide();
         }
@@ -905,8 +906,6 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                 PANEL_CLOSING.store(false, Ordering::SeqCst);
                 let _ = w.eval(panel_open_js());
             }
-            #[cfg(target_os = "linux")]
-            let _ = w.set_skip_taskbar(false);
             let _ = w.show();
             let _ = w.set_focus();
             activate_window(app, PANEL_LABEL);
@@ -914,8 +913,6 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
             return;
         }
         if minimized {
-            #[cfg(target_os = "linux")]
-            let _ = w.set_skip_taskbar(false);
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
@@ -941,8 +938,8 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                 .decorations(false)
                 // macOS: the first click acts even while another app is active, instead of only activating Nova.
                 .accept_first_mouse(true)
-                .always_on_top(true)
-                .skip_taskbar(true)
+                .always_on_top(!cfg!(target_os = "linux"))
+                .skip_taskbar(!cfg!(target_os = "linux"))
                 .visible_on_all_workspaces(true)
                 // Transparent, so it opens and closes as its own shape (panel.css draws the frame).
                 // No native shadow: macOS works it out from the drawn pixels and would trail the animation.
@@ -968,7 +965,8 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                                 }
                             }
                             tauri::WindowEvent::Focused(false)
-                                if !PANEL_HOLD.load(Ordering::SeqCst)
+                                if !cfg!(target_os = "linux")
+                                    && !PANEL_HOLD.load(Ordering::SeqCst)
                                     && !PANEL_DIALOG_HOLD.load(Ordering::SeqCst)
                                     && !PANEL_PINNED.load(Ordering::SeqCst) =>
                             {
@@ -1016,8 +1014,6 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
     PANEL_DIALOG_HOLD.store(false, Ordering::SeqCst);
     PANEL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst);
     let _ = w.eval(panel_open_js());
-    #[cfg(target_os = "linux")]
-    let _ = w.set_skip_taskbar(false);
     let _ = w.show();
     let _ = w.set_focus();
     activate_window(app, PANEL_LABEL);
@@ -1067,7 +1063,11 @@ fn place_panel(app: &AppHandle, w: &WebviewWindow, rect: Option<tauri::Rect>) ->
         (x, y, above)
     };
     set_panel_position(w, x, y, s);
-    PANEL_PLACING.store(false, Ordering::SeqCst);
+    // Keep PANEL_PLACING active briefly so async X11 ConfigureNotify events don't overwrite PANEL_USER_POS.
+    thread::spawn(|| {
+        thread::sleep(Duration::from_millis(350));
+        PANEL_PLACING.store(false, Ordering::SeqCst);
+    });
     above
 }
 
@@ -2293,12 +2293,19 @@ fn main() {
             // On Linux, a manual click on the pinned dock/menu icon (plain launch, no --autostart) opens Nova's panel.
             let cli_args: Vec<String> = std::env::args().collect();
             let is_autostart = cli_args.iter().any(|a| a == "--autostart");
+            let onboarded = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|h| data_root(&h).join("Data").join("config.json"))
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .and_then(|v| v.get("onboarded").and_then(Value::as_bool))
+                .unwrap_or(false);
             match cli_action(&cli_args) {
                 Some("ask") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "ask" })),
                 Some("panel") => show_panel(app.handle(), None, false),
                 Some("list") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "list" })),
                 Some("talk") if cfg!(target_os = "linux") => to_sidecar(app.handle(), &json!({ "type": "cli", "action": "talk" })),
-                None if cfg!(target_os = "linux") && !is_autostart && std::env::var_os("NOVA_DATA_DIR").is_none() => {
+                None if cfg!(target_os = "linux") && !is_autostart && onboarded && std::env::var_os("NOVA_DATA_DIR").is_none() => {
                     show_panel(app.handle(), None, false);
                 }
                 _ => {}

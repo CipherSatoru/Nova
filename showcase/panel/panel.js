@@ -65,6 +65,7 @@
     for (const [k, v] of Object.entries(props)) {
       if (v == null || v === false) continue;
       if (k === 'on') for (const [ev, f] of Object.entries(v)) n.addEventListener(ev, f);
+      else if (k === 'style' && typeof v === 'string') n.style.cssText = v;
       else if (k.startsWith('aria-') || k === 'role' || k.startsWith('data-')) n.setAttribute(k, String(v));
       else n[k] = v;
     }
@@ -1145,6 +1146,7 @@
   const CONN_STATE = { connected: (x) => `Connected · ${x.toolCount} tool${x.toolCount === 1 ? '' : 's'}`, 'needs-login': () => 'Needs sign-in', 'needs-key': (x) => `Needs a key${x.error ? ` (${x.error.replace(/^needs /, '')})` : ''}`,
     error: (x) => `Not working: ${x.error ?? 'no answer'}`, off: () => 'Off', connecting: () => 'Connecting…', idle: () => 'Not connected yet' };
   const MCP_PRESETS = [
+    { label: 'Camofox', name: 'camofox', mode: 'stdio', command: 'npx', args: '-y camoufox-mcp-server@latest' },
     { label: 'Playwright', name: 'playwright', mode: 'stdio', command: 'npx', args: '-y @playwright/mcp@latest' },
     { label: 'GitHub', name: 'github', mode: 'stdio', command: 'npx', args: '-y @modelcontextprotocol/server-github', envKey: 'GITHUB_PERSONAL_ACCESS_TOKEN' },
     { label: 'Filesystem', name: 'filesystem', mode: 'stdio', command: 'npx', args: '-y @modelcontextprotocol/server-filesystem ~' },
@@ -1227,7 +1229,7 @@
       body: [
         group(null, 'Connect MCP servers and plugins (Playwright, GitHub, Filesystem, Notion, Linear, custom stdio or remote HTTP/SSE).', null),
         addForm,
-        el('div', { className: 'group paged' }, box),
+        el('div', { className: ui.mcpAdd ? 'group' : 'group paged' }, box),
         importGroup,
       ],
       foot: foot(
@@ -1549,7 +1551,11 @@
     if (e.animationName === 'crt-on' && body.classList.contains('opening')) body.classList.remove('opening');
     else if (e.animationName === 'crt-off' && body.classList.contains('shutting')) { body.classList.remove('shutting'); body.classList.add('shut'); }
   });
+  let lastPanelOpen = 0;
   window.__panelOpen = (fromBottom = false) => {
+    const now = Date.now();
+    if (now - lastPanelOpen < 250 && !body.classList.contains('shut')) return;
+    lastPanelOpen = now;
     body.classList.remove('shut', 'shutting', 'opening');
     // Nova switches on with the panel, and waves if it's been a while.
     if (avatar) { avatar.kit.vanish(null, true); setTimeout(() => { avatar.appear(); if (Date.now() - seen.opened > 10 * 60e3) setTimeout(() => avatar.act('wave'), 500); seen.opened = Date.now(); }, REDUCED.matches ? 0 : 120); }
@@ -1574,12 +1580,19 @@
     }
   }, true);
 
+  let stateRaf = 0;
   window.__panel = (m) => {
     if (m.kind === 'state') {
       const first = !state; state = m.state;
       if (ui.arm && !document.querySelector(`[data-k="${CSS.escape(ui.arm)}"]`)) ui.arm = null;
-      render(null, first);
-      if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
+      if (first || m.state.tab) {
+        cancelAnimationFrame(stateRaf); stateRaf = 0;
+        render(null, first);
+        if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
+      } else if (!stateRaf) {
+        // Coalesce burst state updates on panel open into a single frame so the DOM never flickers.
+        stateRaf = requestAnimationFrame(() => { stateRaf = 0; render(null, false); });
+      }
     }
     else if (m.kind === 'note') note(m.text, m.bad, m.copy);
     else if (m.kind === 'mcp_tools') { ui.mcpTools = { name: m.name, tools: m.tools ?? [] }; render(); }

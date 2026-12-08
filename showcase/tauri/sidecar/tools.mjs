@@ -16,6 +16,7 @@ import { addCommitment, addFact, forgetFact, getCommitment, parseDue, parseRepea
 import { snoozeTarget, snoozeUntil } from './snooze.mjs';
 import { addJob, getJob, jobsText, removeJob, updateJob } from './jobs.mjs';
 import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkillFile, saveSkill, screenSkill, skillFiles } from './skills.mjs';
+import { createNovaBrowser } from './browser.mjs';
 
 /** Tools slow enough to want a spoken beat first ("One sec."). In a Live call they also don't block it: she says the
  *  beat and stays free (livebrain.mjs). */
@@ -23,6 +24,7 @@ export const SLOW_TOOLS = new Set([
   'web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app',
   'run_command', 'search_files', 'find_files', 'list_windows', 'draw', 'write_file', 'edit_file',
   'use_connection', 'connection_tools', 'add_connection', 'install_skill',
+  'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_scroll', 'browser_key', 'browser_tabs', 'browser_handoff',
 ]);
 
 const HOME = os.homedir();
@@ -355,6 +357,13 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"] }, ctx?.signal);
     return isYes(answer);
   }
+  const browser = createNovaBrowser({ headless: process.env.NOVA_BROWSER_HEADLESS === '1' });
+  const browserReply = (snap, prefix = '') => {
+    const text = `${prefix ? `${prefix}\n` : ''}${snap.summary}`;
+    return snap.image
+      ? { content: [{ type: 'text', text }, { type: 'image', mediaType: snap.image.mediaType, data: snap.image.data }] }
+      : text;
+  };
 
   // The helper's screenshot: one window or app (even behind others), or the screen; shrunk by the helper itself.
   async function handsShot(file, t) {
@@ -1153,6 +1162,113 @@ A drawing stays until the user clears it or the window changes; your next drawin
     }),
     createWebFetchTool(undefined, { guardUrl: guardFetch }),
     {
+      name: 'browser_open',
+      description: 'Open or navigate Nova\'s own dedicated visible browser window to a URL (never hijacks the user\'s personal browser or OS mouse cursor). Automatically uses Camofox (Firefox-based, fewer site blocks) when a Camofox server is running on port 9377 / CAMOFOX_URL, or Nova\'s dedicated visible Chromium window otherwise (set engine: "camofox" or "chromium" to choose). The user can watch live and click/type in it anytime to help. Returns a screenshot image and element refs for 100% accurate clicks. If a site shows a CAPTCHA, anti-bot challenge, or login wall, never try to bypass it — call browser_handoff so the user completes it directly.',
+      parameters: z.object({ url: z.string().optional(), engine: z.enum(['auto', 'camofox', 'chromium']).optional() }),
+      executionMode: 'sequential',
+      execute: async ({ url, engine = 'auto' }) => {
+        const snap = url ? await browser.goto(url, { engine }) : await browser.snapshot({ engine });
+        return browserReply(snap);
+      },
+    },
+    {
+      name: 'browser_snapshot',
+      description: 'Capture a fresh screenshot image and indexed interactive element list of the current page in Nova\'s dedicated browser window (also sees any clicks, logins, or edits the user made).',
+      parameters: z.object({ full_page: z.boolean().optional() }),
+      execute: async ({ full_page: fullPage = false }) => browserReply(await browser.snapshot({ fullPage })),
+    },
+    {
+      name: 'browser_click',
+      description: 'Click an element in Nova\'s dedicated browser window with 100% pixel/DOM accuracy and a visible animated Nova cursor (never moves the user\'s OS mouse). Pass ref (e.g. "1" or "e1" from browser_snapshot), text (visible label), selector (CSS), or exact viewport coordinates (x, y). Returns a fresh screenshot and updated elements.',
+      parameters: z.object({
+        ref: z.string().optional(),
+        text: z.string().optional(),
+        selector: z.string().optional(),
+        x: z.number().optional(),
+        y: z.number().optional(),
+        button: z.enum(['left', 'right', 'middle']).optional(),
+        double: z.boolean().optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ ref, text, selector, x, y, button = 'left', double = false }, ctx) => {
+        const target = await browser.inspectTarget({ ref, text, selector, x, y });
+        if (target?.label && isRiskyClick(target.label)) {
+          const kind = riskyKind(target.label);
+          const ok = await confirm(`Click "${target.label}" in Nova Browser${kind ? ` (${kind})` : ''}?`, ctx);
+          if (!ok) throw new Error(`${userName} said no, so I didn't click "${target.label}".`);
+        }
+        const snap = await browser.click({ ref, text, selector, x, y, button, double });
+        return browserReply(snap, `Clicked "${snap.clicked?.label || target?.label || 'target'}".`);
+      },
+    },
+    {
+      name: 'browser_type',
+      description: 'Focus an input/search/editor field in Nova\'s dedicated browser and type text cleanly (supports React/Vue forms and verifies the value landed). Pass ref ("1" or "e1"), label, or selector to focus first, or omit to type into the currently focused field. Set clear: true to replace existing text, press_enter: true to submit.',
+      parameters: z.object({
+        text: z.string(),
+        ref: z.string().optional(),
+        label: z.string().optional(),
+        selector: z.string().optional(),
+        clear: z.boolean().optional(),
+        press_enter: z.boolean().optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ text, ref, label, selector, clear = false, press_enter: pressEnter = false }) => {
+        const snap = await browser.type({ text, ref, label, selector, clear, pressEnter });
+        const note = snap.verified ? 'Typed and verified.' : 'Typed (verify on screenshot).';
+        return browserReply(snap, note);
+      },
+    },
+    {
+      name: 'browser_scroll',
+      description: 'Scroll the page in Nova\'s dedicated browser window and return a fresh screenshot and interactive elements.',
+      parameters: z.object({
+        direction: z.enum(['down', 'up', 'left', 'right']).optional(),
+        amount: z.number().int().min(80).max(2400).optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ direction = 'down', amount = 520 }) => browserReply(await browser.scroll({ direction, amount })),
+    },
+    {
+      name: 'browser_key',
+      description: 'Press a keyboard key or shortcut in Nova\'s dedicated browser (e.g. "Enter", "Tab", "Escape", "Backspace", "ArrowDown", "Control+a") and return a fresh screenshot.',
+      parameters: z.object({ key: z.string() }),
+      executionMode: 'sequential',
+      execute: async ({ key }) => browserReply(await browser.pressKey(key)),
+    },
+    {
+      name: 'browser_tabs',
+      description: 'List, open ("new"), switch ("switch" with 1-based index), or close ("close") tabs inside Nova\'s dedicated browser window.',
+      parameters: z.object({
+        action: z.enum(['list', 'new', 'switch', 'close']).optional(),
+        index: z.number().int().min(1).optional(),
+        url: z.string().optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ action = 'list', index, url }) => {
+        const r = await browser.tabs({ action, index, url });
+        return r.image ? browserReply(r) : r.text;
+      },
+    },
+    {
+      name: 'browser_handoff',
+      description: `Pause and let ${userName} interact directly inside Nova's visible browser window (for login, 2FA, CAPTCHA, checkout, or choosing something). Once they click "Done, continue", captures a fresh screenshot so you immediately see what they did and resume.`,
+      parameters: z.object({ message: z.string().min(4).max(240) }),
+      executionMode: 'sequential',
+      execute: async ({ message }, ctx) => {
+        const ans = await ask({ placeholder: message, choices: ['Done, continue', 'Cancel'] }, ctx?.signal);
+        if (!ans || /^cancel$/i.test(String(ans).trim())) throw new Error(`${userName} cancelled the browser handoff.`);
+        const snap = await browser.snapshot();
+        return browserReply(snap, `${userName} finished helping in Nova Browser. Here is the updated page:`);
+      },
+    },
+    {
+      name: 'browser_close',
+      description: 'Close Nova\'s dedicated browser window when the web task is completely done or the user asks to close it.',
+      parameters: z.object({}),
+      execute: async () => { await browser.close(); return 'Closed Nova Browser.'; },
+    },
+    {
       name: 'open', description: 'Open a website, a file or folder, or an app by name (e.g. "Safari", "https://skool.com", "~/Documents"). Links open in the default browser; set app to open one in a particular browser or app (e.g. app "Safari" when the user says "in Safari").',
       parameters: z.object({ target: z.string(), app: z.string().optional() }),
       execute: async ({ target, app }) => {
@@ -1469,5 +1585,5 @@ A drawing stays until the user clears it or the window changes; your next drawin
     const b = r?.window?.bounds;
     return Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) ? b : null;
   }
-  return { tools, hands, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn };
+  return { tools, hands, browser, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn };
 }

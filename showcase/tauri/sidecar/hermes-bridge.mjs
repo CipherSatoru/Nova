@@ -58,6 +58,7 @@ export const NOVA_TOOL_SUMMARY = `Nova desktop tools (call via \`nova-tool <name
 - act_in_app: {"target":"front"|"<app>","steps":[{"do":"click_text","text":"..."},{"do":"fill","field":"...","text":"..."},{"do":"key","key":"return"}]} — control apps with Nova's animated cursor hand (clicks, forms, dropdowns, keys, scrolling).
 - draw: {"target":"front"|"screen","beats":[{"say":"...","marks":[...]}]} — draw annotations, walkthroughs, diagrams, charts, tables, flows, or cards directly on screen.
 - open: {"target":"https://..."|"~/path"|"<App Name>"} — open a website, file/folder, or desktop app.
+- browser_open / browser_snapshot / browser_click / browser_type / browser_scroll / browser_key / browser_tabs / browser_handoff / browser_close — Nova's own dedicated visible browser with live screenshot vision, 100% pixel-accurate CDP clicks (never hijacks the user's browser or OS mouse), and human-in-the-loop takeover (browser_handoff) so the user can log in or help directly! Prefer these for all web/browser tasks.
 - start_focus / stop_focus: {"minutes":25,"task":"..."} / {} — start or end a distraction-aware focus block.
 - schedule_job / update_job / list_jobs: schedule or manage recurring background routines in Nova.
 - remember_fact / update_fact / forget_fact / search_memory: {"text":"...","category":"project"|"preference"|...,"pinned":true} / {"query":"..."} — save, update, remove, or search Nova's long-term memory facts, reminders, and past conversations.

@@ -46,10 +46,6 @@ pub(crate) fn init() {
     let env = |k: &str| std::env::var(k).ok();
     let s = session_from(env("XDG_SESSION_TYPE").as_deref(), env("WAYLAND_DISPLAY").as_deref());
     let _ = SESSION.set(s);
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-        // Avoid WebKit2GTK DMABUF GPU freezes/memory leaks on Linux XWayland (NVIDIA/Intel/AMD).
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
     if s == Session::Wayland {
         if env("DISPLAY").is_some_and(|d| !d.is_empty()) {
             std::env::set_var("GDK_BACKEND", "x11");
