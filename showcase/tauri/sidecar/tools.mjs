@@ -9,7 +9,7 @@ import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSe
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
 import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
-import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
+import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, photoFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
 import { addCommitment, addFact, forgetFact, getCommitment, parseDue, parseRepeat, repeatLabel, searchMemory, updateCommitment, updateFact } from './store.mjs';
@@ -17,14 +17,16 @@ import { snoozeTarget, snoozeUntil } from './snooze.mjs';
 import { addJob, getJob, jobsText, removeJob, updateJob } from './jobs.mjs';
 import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkillFile, saveSkill, screenSkill, skillFiles } from './skills.mjs';
 import { createNovaBrowser } from './browser.mjs';
+import { createVirtualDesktop } from './desktop.mjs';
 
 /** Tools slow enough to want a spoken beat first ("One sec."). In a Live call they also don't block it: she says the
  *  beat and stays free (livebrain.mjs). */
 export const SLOW_TOOLS = new Set([
-  'web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app',
+  'web_search', 'web_fetch', 'see_photo', 'show_media', 'take_screenshot', 'read_window', 'act_in_app',
   'run_command', 'search_files', 'find_files', 'list_windows', 'draw', 'write_file', 'edit_file',
-  'use_connection', 'connection_tools', 'add_connection', 'install_skill',
+  'use_connection', 'connection_tools', 'add_connection', 'login_connection', 'install_skill',
   'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_scroll', 'browser_key', 'browser_tabs', 'browser_handoff',
+  'desktop_open', 'desktop_run', 'desktop_screenshot', 'desktop_click', 'desktop_type',
 ]);
 
 const HOME = os.homedir();
@@ -358,6 +360,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     return isYes(answer);
   }
   const browser = createNovaBrowser({ headless: process.env.NOVA_BROWSER_HEADLESS === '1' });
+  const desktop = createVirtualDesktop({ headless: process.env.NOVA_DESKTOP_HEADLESS === '1' });
   const browserReply = (snap, prefix = '') => {
     const text = `${prefix ? `${prefix}\n` : ''}${snap.summary}`;
     return snap.image
@@ -976,6 +979,7 @@ molecule (smiles, label) for chemistry. model (parts [{shape: box|sphere|cylinde
 quiz (questions [{text, options: 2 to 4, answer: the right option word for word, explain}], up to ${LIMITS.questions}) for "test me": they answer by clicking and see right or wrong at once, and their score comes to you with their next message, so say a line and stop: never ask the questions in words too, or ask them for their answers or score.
 Deep explanations: when they want to really understand something ("explain gene transcription in depth", "teach me how a jet engine works", "walk me through photosynthesis"), or the answer is a process with several stages, set deep: true. Each card then opens big in the middle of the screen and replaces the one before, so plan 4 to 10 beats with one card each that build on each other: the big picture first, then one stage or idea per card (flow, model, molecule, graph, timeline, table, math, photo with labels), then a short summary card. Each say line tells that part of the story; the cards show it. Not for quick answers.
 Actions: type (text into the field at; needs actions allowed), copy (text to the clipboard), open (url), handoff (task), button (text + action {do: ask|open|copy, value}: a likely next step they can click), emote (name: hype, wave, upset, remind, motivate), sfx (name). tone: accent, teal, amber, coral, lilac, sky, lime, red, white.
+Visual craft rule: make diagrams vibrant, structured, and non-repetitive! Pick the exact best card kind for the idea (flow for pipelines/decisions, mindmap for overviews, bars/graph for numbers, timeline for chronology, table for comparisons, geometry/math/model/molecule for STEM, photo for real subjects), assign distinct semantic tones (teal, sky, lilac, amber, coral, lime) across stages/branches, use animate: true or flow: true for moving data/processes, and use card_size: "large" for detailed visuals so nothing looks cramped or monochrome.
 A drawing stays until the user clears it or the window changes; your next drawing replaces it, unless you set keep: true, which keeps the cards already up (marks on the screen still go): use it whenever they ask to keep what's there, or the new drawing adds to it. At most ${LIMITS.cardsShown} cards show at once (one more closes the oldest), so make a point with the fewest cards. Every drawn piece gets an id (p1, p2 …) in the result. To change what's drawn ("make that red", "move it left", "never mind"): edit [{do: recolor|move|erase|clear, part, tone, dx, dy}] with no beats. Up to 12 beats, 40 marks each.${POINTER_OK ? '' : " On this desktop (Wayland) clicks and hovers in other apps can't be seen: never use wait; beats play one after another, so say each step's line in an order that reads well without pausing."}`,
       parameters: DrawArgs, executionMode: 'sequential', timeoutMs: 30 * 60_000,
       execute: draw,
@@ -1237,10 +1241,71 @@ A drawing stays until the user clears it or the window changes; your next drawin
       execute: async ({ key }) => browserReply(await browser.pressKey(key)),
     },
     {
-      name: 'browser_tabs',
-      description: 'List, open ("new"), switch ("switch" with 1-based index), or close ("close") tabs inside Nova\'s dedicated browser window.',
+      name: 'show_media',
+      description: 'Show a crisp full-color image OR play a video right on screen in a sleek floating Nova media card WITHOUT opening a full browser! Use this whenever the user asks "show me a monkey", "show me a picture of X", "play this video", or wants to preview a local image/video or YouTube link inline. Pass query (finds a real high-res public photo instantly), image_url / video_url (direct image/video or YouTube/Vimeo link), local path (local image/video file), or close: true to dismiss.',
       parameters: z.object({
-        action: z.enum(['list', 'new', 'switch', 'close']).optional(),
+        query: z.string().max(120).optional(),
+        image_url: z.string().max(2000).optional(),
+        video_url: z.string().max(2000).optional(),
+        path: z.string().max(500).optional(),
+        title: z.string().max(80).optional(),
+        caption: z.string().max(240).optional(),
+        loop: z.boolean().optional(),
+        close: z.boolean().optional(),
+      }),
+      execute: async ({ query, image_url: imageUrl, video_url: videoUrl, path: filePath, title, caption, loop = false, close = false }) => {
+        if (close) { ui({ kind: 'media', close: true }); return 'Closed the media card.'; }
+        // 1. Video URL (direct .mp4/.webm/.mov or YouTube/Vimeo embed).
+        if (videoUrl) {
+          const u = String(videoUrl).trim();
+          const yt = u.match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+          if (yt) {
+            const embed = `https://www.youtube-nocookie.com/embed/${yt[1]}?autoplay=1&rel=0`;
+            ui({ kind: 'media', media: 'embed', src: embed, title: title || 'YouTube Video', caption: caption || '', credit: 'YouTube', openUrl: u });
+            return `Playing YouTube video inline on screen (${title || yt[1]}).`;
+          }
+          const vimeo = u.match(/vimeo\.com\/(?:video\/)?(\d+)/);
+          if (vimeo) {
+            ui({ kind: 'media', media: 'embed', src: `https://player.vimeo.com/video/${vimeo[1]}?autoplay=1`, title: title || 'Vimeo Video', caption: caption || '', credit: 'Vimeo', openUrl: u });
+            return `Playing Vimeo video inline on screen.`;
+          }
+          allowed(checkOpen(u, HOME));
+          ui({ kind: 'media', media: 'video', src: u, title: title || 'Video', caption: caption || '', loop, openUrl: u });
+          return `Playing video inline on screen (${title || u}).`;
+        }
+        // 2. Local image or video file.
+        if (filePath) {
+          const f = allowed(checkRead(at(filePath), HOME));
+          const ext = path.extname(f).toLowerCase();
+          const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.ogg': 'video/ogg' };
+          const mime = MIME[ext];
+          if (!mime) throw new Error(`Unsupported media file type "${ext}".`);
+          const st = await fs.stat(f);
+          if (mime.startsWith('image/')) {
+            if (st.size > 8 * 1024 * 1024) throw new Error('That image file is larger than 8 MB.');
+            const b64 = (await fs.readFile(f)).toString('base64');
+            ui({ kind: 'media', media: 'image', src: `data:${mime};base64,${b64}`, title: title || path.basename(f), caption: caption || '', credit: 'Local file' });
+            return `Showing ${path.basename(f)} on screen.`;
+          }
+          if (st.size > 40 * 1024 * 1024) throw new Error('That video file is larger than 40 MB for inline preview; use open to play it in your video player.');
+          const b64 = (await fs.readFile(f)).toString('base64');
+          ui({ kind: 'media', media: 'video', src: `data:${mime};base64,${b64}`, title: title || path.basename(f), caption: caption || '', loop, credit: 'Local file' });
+          return `Playing ${path.basename(f)} inline on screen.`;
+        }
+        // 3. Public image by query (Wikipedia / Wikimedia Commons) or direct image URL.
+        if (query || imageUrl) {
+          const got = await photoFor({ query, url: imageUrl });
+          ui({ kind: 'media', media: 'image', src: got.src, title: title || got.title || query || 'Image', caption: caption || '', credit: got.credit || '', openUrl: got.url || imageUrl || null });
+          return `Showing ${title || got.title || query || 'image'} right on screen (${got.credit || 'web'}).`;
+        }
+        throw new Error('Pass query, image_url, video_url, path, or close: true.');
+      },
+    },
+    {
+      name: 'browser_tabs',
+      description: 'List, open ("new"), switch ("switch" with 1-based index), close ("close") tabs, or wipe cookies/storage ("clear_data" ONLY when the user asks to forget logins) inside Nova\'s dedicated browser window. Nova Browser preserves logins/cookies automatically unless clear_data is called.',
+      parameters: z.object({
+        action: z.enum(['list', 'new', 'switch', 'close', 'clear_data']).optional(),
         index: z.number().int().min(1).optional(),
         url: z.string().optional(),
       }),
@@ -1267,6 +1332,53 @@ A drawing stays until the user clears it or the window changes; your next drawin
       description: 'Close Nova\'s dedicated browser window when the web task is completely done or the user asks to close it.',
       parameters: z.object({}),
       execute: async () => { await browser.close(); return 'Closed Nova Browser.'; },
+    },
+    {
+      name: 'desktop_open',
+      description: 'Open Nova\'s own isolated visible Virtual Desktop window (Linux Xephyr/Xvfb) so Nova can launch, visually inspect, and test GUI apps or native games (Pygame, SDL, Tkinter, Godot, Electron) with its OWN virtual pointer/keyboard and ZERO conflict with the user\'s real OS mouse. Returns a screenshot.',
+      parameters: z.object({ width: z.number().int().min(640).max(1920).optional(), height: z.number().int().min(480).max(1200).optional() }),
+      executionMode: 'sequential',
+      execute: async ({ width, height }) => browserReply(await desktop.open({ width, height })),
+    },
+    {
+      name: 'desktop_run',
+      description: 'Launch a GUI app or game inside Nova\'s isolated Virtual Desktop (sets DISPLAY to Nova\'s virtual screen, never touches the user\'s OS mouse), waits for it to render, and returns a live screenshot + stdout/stderr so you can visually verify how it looks and behaves!',
+      parameters: z.object({ command: z.string().min(1), cwd: z.string().optional(), wait_ms: z.number().int().min(300).max(6000).optional() }),
+      executionMode: 'sequential',
+      execute: async ({ command, cwd: reqCwd, wait_ms: waitMs }, ctx) => {
+        if (!allowActions()) throw new Error(actionsOff);
+        const cwd = reqCwd ? allowed(checkRead(at(reqCwd), HOME)) : (fileDir() || workdir);
+        const v = classifyCommand(command, HOME, { exists: existsSync, cwd, own, readOnly: readOnly() });
+        if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
+        if (v.level === ASK && !(await confirm(`Run \`${command.slice(0, 70)}\` in Nova Desktop?`, ctx))) throw new Error(`${userName} said no.`);
+        return browserReply(await desktop.run(command, { cwd, waitMs }));
+      },
+    },
+    {
+      name: 'desktop_screenshot',
+      description: 'Capture a fresh live screenshot of Nova\'s isolated Virtual Desktop so you can inspect visual output, game frames, layout, and animations.',
+      parameters: z.object({}),
+      execute: async () => browserReply(await desktop.screenshot()),
+    },
+    {
+      name: 'desktop_click',
+      description: 'Smoothly move Nova\'s isolated virtual pointer and click (x, y) inside Nova\'s Virtual Desktop (never drags or touches the user\'s real OS cursor) and return an updated screenshot.',
+      parameters: z.object({ x: z.number(), y: z.number(), button: z.enum(['left', 'right', 'middle']).optional(), double: z.boolean().optional() }),
+      executionMode: 'sequential',
+      execute: async ({ x, y, button = 'left', double = false }) => browserReply(await desktop.click({ x, y, button, double })),
+    },
+    {
+      name: 'desktop_type',
+      description: 'Type text or send a key combo (e.g. "Return", "Space", "Left", "Right", "Up", "Down", "Escape", "ctrl+r") inside Nova\'s isolated Virtual Desktop and return an updated screenshot.',
+      parameters: z.object({ text: z.string().optional(), key: z.string().optional(), press_enter: z.boolean().optional() }),
+      executionMode: 'sequential',
+      execute: async ({ text, key, press_enter: pressEnter = false }) => browserReply(await desktop.type({ text, key, pressEnter })),
+    },
+    {
+      name: 'desktop_close',
+      description: 'Close Nova\'s isolated Virtual Desktop and clean up any apps running inside it.',
+      parameters: z.object({}),
+      execute: async () => { await desktop.close(); return 'Closed Nova Virtual Desktop.'; },
     },
     {
       name: 'open', description: 'Open a website, a file or folder, or an app by name (e.g. "Safari", "https://skool.com", "~/Documents"). Links open in the default browser; set app to open one in a particular browser or app (e.g. app "Safari" when the user says "in Safari").',
@@ -1585,5 +1697,5 @@ A drawing stays until the user clears it or the window changes; your next drawin
     const b = r?.window?.bounds;
     return Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) ? b : null;
   }
-  return { tools, hands, browser, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn };
+  return { tools, hands, browser, desktop, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn };
 }

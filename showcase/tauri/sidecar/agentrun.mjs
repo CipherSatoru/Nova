@@ -86,7 +86,10 @@ async function run({ agent: a, model: md, content }) {
   allow = a.allow !== false;
   route = steersAfterTurn(md.route) ? md.route : 'api';
   let result = null;
-  const { tools: all, browser } = createTools({
+  const usedTools = new Set();
+  let visualGateNudged = false;
+  const VISUAL_EXT = /\.(html?|jsx|tsx|vue|svelte|css|svg)$/i;
+  const { tools: all, browser, desktop } = createTools({
     // The overlay hears an operator take the cursor (and where each step lands), as it does for the chat's own act_in_app.
     allowActions: () => allow, ui: (m) => { if (m?.kind === 'hands') send({ t: 'ui', m }); }, openUrl: () => {}, onCommitments: () => {}, showList: () => {}, fmtWhen: (ms) => new Date(ms).toLocaleString(),
     commitmentsText: () => '', userName: a.userName || 'The user', workdir: a.dir, own: a.dir, readOnly: () => a.readOnly ?? [], pointScale: () => pointScale(md.model ?? ''),
@@ -122,6 +125,15 @@ async function run({ agent: a, model: md, content }) {
         };
         const r = checkFinish(safeArgs, { dir: a.dir, deliverTo: a.deliverTo, returns: a.returns });
         if (r.error) throw new Error(r.error);
+        // Self-verification critic for real maker runs: if visual/web/UI files were built without any visual check or test run, nudge once!
+        if (!process.env.NOVA_FAKE_AGENT && a.type === 'maker' && !visualGateNudged) {
+          const madeVisual = (r.result.files ?? []).some((f) => VISUAL_EXT.test(f.name || f.rel || ''));
+          const didVisual = usedTools.has('browser_open') || usedTools.has('browser_snapshot') || usedTools.has('desktop_run') || usedTools.has('desktop_screenshot');
+          if (madeVisual && !didVisual) {
+            visualGateNudged = true;
+            throw new Error('Visual verification required before finishing: serve your web/game/UI file locally and open it in Nova Browser (browser_open) to inspect the rendered screenshot and console errors (or use desktop_run/desktop_screenshot for native GUIs), test interactions, fix any visual or runtime flaws, and then call finish.');
+          }
+        }
         result = r.result;
         send({ t: 'finish', result });
         return 'Saved: that is what they see. You are done; stop now and write nothing more.';
@@ -161,7 +173,7 @@ async function run({ agent: a, model: md, content }) {
     for await (const e of agentEvents(agent.prompt(input))) {
       if (e.type === 'text_delta') { cur += e.text ?? ''; tick(); }
       else if (e.type === 'thinking_delta' || e.type === 'toolcall_delta') tick();
-      else if (e.type === 'tool_call_start') { inTool++; send({ t: 'tool', name: e.name }); }
+      else if (e.type === 'tool_call_start') { inTool++; usedTools.add(e.name); send({ t: 'tool', name: e.name }); }
       else if (e.type === 'tool_call_end') { inTool = Math.max(0, inTool - 1); tick(); }
       else if (e.type === 'server_tool_call') send({ t: 'tool', name: 'web_search' });
       else if (e.type === 'turn_end') {
@@ -201,7 +213,7 @@ async function run({ agent: a, model: md, content }) {
     }
   } finally {
     clearInterval(toolPulse);
-    await browser?.close().catch(() => {});
+    await Promise.all([browser?.close().catch(() => {}), desktop?.close().catch(() => {})]);
   }
   if (result) return end(true);
   end(false, outOfTurns ? `Used all its ${common.maxTurns} turns` : 'Ended without a result');

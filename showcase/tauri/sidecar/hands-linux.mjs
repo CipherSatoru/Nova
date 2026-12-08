@@ -929,80 +929,129 @@ def physical_move(x, y):
             pass
     return False
 
-def physical_click(x, y, button=1, count=1):
-    fx, fy = float(x), float(y)
-    if os.environ.get("WAYLAND_DISPLAY") and portal_input({"op": "click", "x": fx, "y": fy, "button": int(button), "count": int(count)}):
-        return True
-    px, py = to_phys(fx, fy)
-    physical_move(fx, fy)
-    time.sleep(0.02)
-    if ydotool_ready():
-        btn_code = {1: "0xC0", 2: "0xC2", 3: "0xC1"}.get(button, "0xC0")
-        ok = True
-        for _ in range(count):
-            r = subprocess.run(["ydotool", "click", btn_code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
-            if r.returncode != 0:
-                ok = False
-                break
-            time.sleep(0.03)
-        if ok:
-            return True
+def get_pointer_pos():
+    if os.environ.get("DISPLAY"):
+        try:
+            from Xlib import display as xdisplay
+            d = xdisplay.Display()
+            qp = d.screen().root.query_pointer()
+            d.close()
+            return (int(qp.root_x), int(qp.root_y))
+        except Exception:
+            pass
     if shutil.which("xdotool") and os.environ.get("DISPLAY"):
-        r = subprocess.run(["xdotool", "mousemove", str(px), str(py), "click", "--repeat", str(count), str(button)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.2)
-        if r.returncode == 0:
-            return True
+        try:
+            r = subprocess.run(["xdotool", "getmouselocation"], capture_output=True, text=True, timeout=0.6)
+            m = re.search(r"x:(\d+)\s+y:(\d+)", r.stdout or "")
+            if m:
+                return (int(m.group(1)), int(m.group(2)))
+        except Exception:
+            pass
+    return None
+
+def restore_pointer_pos(saved):
+    if not saved:
+        return
+    ox, oy = saved
     if os.environ.get("DISPLAY"):
         try:
             from Xlib import display as xdisplay, X
             from Xlib.ext import xtest
             d = xdisplay.Display()
-            xtest.fake_input(d, X.MotionNotify, x=px, y=py)
-            for _ in range(count):
-                xtest.fake_input(d, X.ButtonPress, button)
-                d.sync()
-                time.sleep(0.025)
-                xtest.fake_input(d, X.ButtonRelease, button)
-                d.sync()
-                time.sleep(0.025)
+            xtest.fake_input(d, X.MotionNotify, x=ox, y=oy)
+            d.sync()
             d.close()
-            return True
+            return
         except Exception:
             pass
-    Atspi = get_atspi()
-    if Atspi and hasattr(Atspi, "generate_mouse_event"):
+    if shutil.which("xdotool") and os.environ.get("DISPLAY"):
         try:
-            ev = {1: "b1d" if count == 2 else "b1c", 3: "b3c"}.get(button, "b1c")
-            Atspi.generate_mouse_event(px, py, ev)
-            return True
+            subprocess.run(["xdotool", "mousemove", str(ox), str(oy)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
         except Exception:
             pass
-    return False
+
+def physical_click(x, y, button=1, count=1):
+    fx, fy = float(x), float(y)
+    saved = get_pointer_pos()
+    try:
+        if os.environ.get("WAYLAND_DISPLAY") and portal_input({"op": "click", "x": fx, "y": fy, "button": int(button), "count": int(count)}):
+            return True
+        px, py = to_phys(fx, fy)
+        physical_move(fx, fy)
+        time.sleep(0.02)
+        if ydotool_ready():
+            btn_code = {1: "0xC0", 2: "0xC2", 3: "0xC1"}.get(button, "0xC0")
+            ok = True
+            for _ in range(count):
+                r = subprocess.run(["ydotool", "click", btn_code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+                if r.returncode != 0:
+                    ok = False
+                    break
+                time.sleep(0.03)
+            if ok:
+                return True
+        if shutil.which("xdotool") and os.environ.get("DISPLAY"):
+            r = subprocess.run(["xdotool", "mousemove", str(px), str(py), "click", "--repeat", str(count), str(button)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.2)
+            if r.returncode == 0:
+                return True
+        if os.environ.get("DISPLAY"):
+            try:
+                from Xlib import display as xdisplay, X
+                from Xlib.ext import xtest
+                d = xdisplay.Display()
+                xtest.fake_input(d, X.MotionNotify, x=px, y=py)
+                for _ in range(count):
+                    xtest.fake_input(d, X.ButtonPress, button)
+                    d.sync()
+                    time.sleep(0.025)
+                    xtest.fake_input(d, X.ButtonRelease, button)
+                    d.sync()
+                    time.sleep(0.025)
+                d.close()
+                return True
+            except Exception:
+                pass
+        Atspi = get_atspi()
+        if Atspi and hasattr(Atspi, "generate_mouse_event"):
+            try:
+                ev = {1: "b1d" if count == 2 else "b1c", 3: "b3c"}.get(button, "b1c")
+                Atspi.generate_mouse_event(px, py, ev)
+                return True
+            except Exception:
+                pass
+        return False
+    finally:
+        restore_pointer_pos(saved)
 
 def physical_scroll(x, y, direction, amount=4):
     fx, fy = float(x), float(y)
     clicks = max(1, min(40, int(amount or 4)))
-    if os.environ.get("WAYLAND_DISPLAY") and portal_input({"op": "scroll", "x": fx, "y": fy, "direction": direction, "amount": clicks}):
-        return True
-    px, py = to_phys(fx, fy)
-    physical_move(fx, fy)
-    btn = {"up": 4, "down": 5, "left": 6, "right": 7}.get(direction, 5)
-    if os.environ.get("DISPLAY"):
-        try:
-            from Xlib import display as xdisplay, X
-            from Xlib.ext import xtest
-            d = xdisplay.Display()
-            xtest.fake_input(d, X.MotionNotify, x=px, y=py)
-            for _ in range(clicks):
-                xtest.fake_input(d, X.ButtonPress, btn)
-                xtest.fake_input(d, X.ButtonRelease, btn)
-            d.sync()
-            d.close()
+    saved = get_pointer_pos()
+    try:
+        if os.environ.get("WAYLAND_DISPLAY") and portal_input({"op": "scroll", "x": fx, "y": fy, "direction": direction, "amount": clicks}):
             return True
-        except Exception:
-            pass
-    # Fallback: Page_Down / Page_Up key
-    press_combo([], "Next" if direction == "down" else "Prior" if direction == "up" else "Right" if direction == "right" else "Left")
-    return True
+        px, py = to_phys(fx, fy)
+        physical_move(fx, fy)
+        btn = {"up": 4, "down": 5, "left": 6, "right": 7}.get(direction, 5)
+        if os.environ.get("DISPLAY"):
+            try:
+                from Xlib import display as xdisplay, X
+                from Xlib.ext import xtest
+                d = xdisplay.Display()
+                xtest.fake_input(d, X.MotionNotify, x=px, y=py)
+                for _ in range(clicks):
+                    xtest.fake_input(d, X.ButtonPress, btn)
+                    xtest.fake_input(d, X.ButtonRelease, btn)
+                d.sync()
+                d.close()
+                return True
+            except Exception:
+                pass
+        # Fallback: Page_Down / Page_Up key
+        press_combo([], "Next" if direction == "down" else "Prior" if direction == "up" else "Right" if direction == "right" else "Left")
+        return True
+    finally:
+        restore_pointer_pos(saved)
 
 def set_clipboard_text(text):
     if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):

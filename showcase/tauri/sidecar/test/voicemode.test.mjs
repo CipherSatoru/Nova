@@ -81,8 +81,11 @@ assert.match(src('../../../onboarding/onboarding.css'), /\.rows\[hidden\] \{ dis
 
 // Live model picker and cross-platform liveTalk support.
 assert.ok(LIVE_MODELS.some((m) => m.id === DEFAULT_LIVE_MODEL));
+assert.ok(LIVE_MODELS.some((m) => m.id === 'gemini-4-live'), 'Gemini 4 Live is offered in Live models');
 const lm = {};
 assert.equal(liveModelOf(lm), DEFAULT_LIVE_MODEL);
+assert.equal(setLiveModel(lm, 'gemini-4-live'), true);
+assert.equal(liveModelOf(lm), 'gemini-4-live');
 assert.equal(setLiveModel(lm, LIVE_MODELS[1].id), true);
 assert.equal(liveModelOf(lm), LIVE_MODELS[1].id);
 assert.equal(setLiveModel(lm, 'not-a-live-model'), false);

@@ -964,19 +964,26 @@
       // 12 above the picture, 12 between it and the caption, as at its sides.
       const capY = 12 + ah + 12 + (long ? 12 : 15), credY = capRows.length ? capY + (capRows.length - 1) * capLh + 16 : 12 + ah + 12 + 10;
       const h = 26 + 12 + ah + 12 + capRows.length * capLh + credRows.length * 14 + 12;
-      let ready = false;
-      if (img) {
-        const cv = document.createElement('canvas'); cv.width = gw; cv.height = gh;
-        const c2 = cv.getContext('2d', { willReadFrequently: true });
-        c2.drawImage(img, 0, 0, gw, gh); // the frame has the picture's proportions: all of it, none cut off
-        const d = c2.getImageData(0, 0, gw, gh).data;
-        // Into the Sidekick's five LED levels with an ordered dither.
-        for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) { const i = (gy * gw + gx) * 4, lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255, v = clamp(lum + (B4[(gy % 4) * 4 + (gx % 4)] / 16 - 0.5) * 0.22, 0, 0.999); cells.push([gx, gy, Math.floor(v * 5)]); }
-        ready = true;
-      }
+      const ready = !!img;
       const c = await card(m, w, h, function (b, l, t, x, y, age) {
-        const u = clamp(age / 1, 0, 1);
-        if (ready) for (const [gx, gy, v] of cells) { if ((B4[(gy % 4) * 4 + (gx % 4)] + 0.5) / 16 > u * 1.05) continue; b.fillStyle = LED[v]; b.fillRect(x + ix + gx * 3, y + 12 + gy * 3, 3, 3); }
+        const u = reduced() ? 1 : clamp(age / 0.35, 0, 1);
+        if (ready) {
+          b.save();
+          b.globalAlpha *= u;
+          const clipP = new Path2D();
+          roundRect(x + ix, y + 12, pw, ph, 8).forEach((q, i) => (i ? clipP.lineTo(q[0], q[1]) : clipP.moveTo(q[0], q[1])));
+          clipP.closePath();
+          b.clip(clipP);
+          b.imageSmoothingEnabled = true;
+          b.imageSmoothingQuality = 'high';
+          b.drawImage(img, x + ix, y + 12, pw, ph);
+          b.restore();
+          b.save();
+          b.strokeStyle = rgba(this.color || ACC, 0.55 * u);
+          b.lineWidth = 1.5;
+          b.stroke(clipP);
+          b.restore();
+        }
         else { b.fillStyle = 'rgba(14,92,96,0.25)'; b.fillRect(x + ix, y + 12, pw, ph); typed(b, 'no picture found', x + w / 2, y + 12 + ph / 2, SMALL, DIM, 1, { anchor: 'middle' }); }
         capRows.forEach((r, i) => typed(b, r, x + w / 2, y + capY + i * capLh, CAPF, TEXT, (age - 0.6 - i * 0.15) / 0.5, { anchor: 'middle' }));
         credRows.forEach((r, i) => typed(b, r, x + w / 2, y + credY + i * 14, `400 10px ${MONO}`, DIM, (age - 0.8) / 0.4, { anchor: 'middle' }));
@@ -1380,10 +1387,11 @@
         pts.push(...piece);
       }
       if (q.up) pts.reverse();
-      pts = handPath(pts, 0.5);
+      pts = handPath(pts, 0.12);
       const end = pts[pts.length - 1], prev = pts[Math.max(0, pts.length - 6)], ang = Math.atan2(end[1] - prev[1], end[0] - prev[0]);
-      const head = handLine([end[0] + Math.cos(ang + 2.6) * 9, end[1] + Math.sin(ang + 2.6) * 9], end, { jitter: 0.3 }).concat(handLine(end, [end[0] + Math.cos(ang - 2.6) * 9, end[1] + Math.sin(ang - 2.6) * 9], { jitter: 0.3 }));
-      return { pts, head, run, words: q.words, flow: !!q.l.flow || !!m.animate, from: q.l.from, to: q.l.to, len: len(pts) };
+      const head = handLine([end[0] + Math.cos(ang + 2.6) * 10, end[1] + Math.sin(ang + 2.6) * 10], end, { jitter: 0.1 }).concat(handLine(end, [end[0] + Math.cos(ang - 2.6) * 10, end[1] + Math.sin(ang - 2.6) * 10], { jitter: 0.1 }));
+      const srcTone = byId.get(q.l.from)?.tone;
+      return { pts, head, run, words: q.words, flow: !!q.l.flow || !!m.animate, from: q.l.from, to: q.l.to, tone: srcTone, len: len(pts) };
     });
     const nodes = [...box.values()].filter((q) => !q.lane), ink = links.flatMap((q) => q.pts), put = [];
     // A link's words go beside its line near its start (either side when it runs down, above or below when it runs
@@ -1404,18 +1412,25 @@
     for (const q of nodes) { x1 = Math.max(x1, q.x + q.w); y1 = Math.max(y1, q.y + q.h); }
     return { W: Math.ceil(x1 + 14), H: Math.ceil(y1 + 14), nodes, links };
   }
+  const AUTO_TONES = ['teal', 'sky', 'lilac', 'amber', 'coral', 'lime'];
   function flowNode(b, nd, ox, oy, age) {
     const x = ox + nd.x, y = oy + nd.y, { w, h } = nd, u = reduced() ? 1 : clamp(age / 0.18, 0, 1);
     if (u < 1) touch(0.1);
+    const col = tone(nd.n.tone || AUTO_TONES[nd.layer % AUTO_TONES.length]);
     let path;
-    // A decision: pointed at both ends. A start or an end: rounder. A step: a plain box.
-    if (nd.n.shape === 'diamond') { path = new Path2D(); [[x + 11, y], [x + w - 11, y], [x + w, y + h / 2], [x + w - 11, y + h], [x + 11, y + h], [x, y + h / 2]].forEach((q, i) => (i ? path.lineTo(q[0], q[1]) : path.moveTo(q[0], q[1]))); path.closePath(); }
-    else if (nd.n.shape === 'round') { path = new Path2D(); roundRect(x, y, w, h, Math.min(h / 2, 15)).forEach((q, i) => (i ? path.lineTo(q[0], q[1]) : path.moveTo(q[0], q[1]))); path.closePath(); }
-    else path = steppedPath(x, y, w, h, P);
+    // A decision: crisp diamond. A start or an end: smooth pill. A step: clean rounded card.
+    if (nd.n.shape === 'diamond') { path = new Path2D(); [[x + 12, y], [x + w - 12, y], [x + w, y + h / 2], [x + w - 12, y + h], [x + 12, y + h], [x, y + h / 2]].forEach((q, i) => (i ? path.lineTo(q[0], q[1]) : path.moveTo(q[0], q[1]))); path.closePath(); }
+    else if (nd.n.shape === 'round') { path = new Path2D(); roundRect(x, y, w, h, Math.min(h / 2, 16)).forEach((q, i) => (i ? path.lineTo(q[0], q[1]) : path.moveTo(q[0], q[1]))); path.closePath(); }
+    else { path = new Path2D(); roundRect(x, y, w, h, 8).forEach((q, i) => (i ? path.lineTo(q[0], q[1]) : path.moveTo(q[0], q[1]))); path.closePath(); }
     b.save(); b.globalAlpha *= u;
-    b.fillStyle = rgba(ACC, 0.07); b.fill(path); b.strokeStyle = tone(nd.n.tone); b.lineWidth = 1.5; b.stroke(path);
+    const grad = b.createLinearGradient(x, y, x, y + h);
+    grad.addColorStop(0, rgba(col, 0.22));
+    grad.addColorStop(1, rgba(col, 0.08));
+    b.fillStyle = grad; b.fill(path);
+    b.shadowColor = rgba(col, 0.32); b.shadowBlur = 10;
+    b.strokeStyle = col; b.lineWidth = 1.9; b.stroke(path);
     b.restore();
-    nd.rows.forEach((r, k) => typed(b, r, x + w / 2, y + 19 + k * 15, NODEF, TEXT, (age - 0.05) / 0.25, { anchor: 'middle' }));
+    nd.rows.forEach((r, k) => typed(b, r, x + w / 2, y + 19 + k * 15, NODEF, TEXT, (age - 0.04) / 0.22, { anchor: 'middle' }));
   }
   async function drawFlow(m) {
     const S = scr(), maxW = Math.min(S[2] - S[0] - 48, 860), maxH = maxCardH() - 26, first = m.dir === 'right';
@@ -1426,10 +1441,11 @@
     const shown = new Map(), ps = L.links.map(() => 0), hs = L.links.map(() => 0), born = [], moving = L.links.some((q) => q.flow);
     const c = await card(m, w, h, function (b, l, t, x, y) {
       L.links.forEach((q, i) => {
-        pen(b, l, this, placed(this, `l${i}`, q.pts, x + ox, y), ps[i], MID, { key: `l${i}`, w: 2.4 });
-        if (hs[i]) pen(b, l, this, placed(this, `h${i}`, q.head, x + ox, y), hs[i], MID, { key: `h${i}`, w: 2.4 });
+        const lc = q.tone ? mixHex(tone(q.tone), MID, 0.35) : MID;
+        pen(b, l, this, placed(this, `l${i}`, q.pts, x + ox, y), ps[i], lc, { key: `l${i}`, w: 2.3 });
+        if (hs[i]) pen(b, l, this, placed(this, `h${i}`, q.head, x + ox, y), hs[i], lc, { key: `h${i}`, w: 2.3 });
         if (born[i] == null) return;
-        if (q.label) q.label.rows.forEach((r, k) => typed(b, r, x + ox + q.label.x, y + q.label.y + k * 13, SMALL, DIM, (t - born[i]) / 0.3));
+        if (q.label) q.label.rows.forEach((r, k) => typed(b, r, x + ox + q.label.x, y + q.label.y + k * 13, SMALL, HOT, (t - born[i]) / 0.26));
         // What flows along it: bright squares running from its start to its end (still, with reduced motion).
         if (q.flow) { const gap = q.len / Math.max(1, Math.round(q.len / 46)), d0 = reduced() ? gap / 2 : (t * 60) % gap; l.fillStyle = HOT; for (let d = d0; d < q.len; d += gap) { const [px, py] = at(q.pts, d / q.len); l.fillRect(Math.round(x + ox + px) - 2, Math.round(y + py) - 2, 4, 4); } }
       });

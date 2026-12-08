@@ -642,9 +642,8 @@
   // Settings, one page per concern.
   const SIZE_TIPS = { default: 'My full size.', medium: 'A little smaller than full size.', small: 'Half my size, so I take less of your screen.', cursor: 'I become a little arrow pointer, like your cursor.' };
   // The runnable models, one optgroup per signed-in provider, values 'provider:modelId'; `current` is the selected one ('' for none).
-  // Hermes (the built-in brain) is offered only for the default model; hybrid, backups and subagents need an API model.
-  const cloudOn = () => state.providers.some((p) => p.on && p.id !== 'hermes');
-  const modelOptgroups = (current, withHermes = false) => state.providers.filter((p) => p.on && (withHermes || p.id !== 'hermes')).map((p) => el('optgroup', { label: p.label },
+  const cloudOn = () => state.providers.some((p) => p.on);
+  const modelOptgroups = (current) => state.providers.filter((p) => p.on).map((p) => el('optgroup', { label: p.label },
     p.models.map((m) => el('option', { value: `${p.id}:${m.id}`, textContent: m.name, selected: `${p.id}:${m.id}` === current }))));
   // The model a 'provider:modelId' names (undefined when it isn't listed), and its display name (the raw id when it isn't).
   const findModel = (v) => {
@@ -698,11 +697,11 @@
     const select = on.length ? el('span', { className: 'px field select' },
       el('select', { 'aria-label': 'Model', 'data-k': 'model', on: { change: (e) => act(`model:${e.target.value}`) } },
         model ? null : el('option', { value: '', textContent: 'Pick a model', disabled: true, selected: true }),
-        modelOptgroups(model, true))) : null;
+        modelOptgroups(model))) : null;
     // The accounts, then each local server (Ollama, LM Studio, the ones added) and the Add a server row.
     const servers = state.localServers ?? [];
     if (ui.addSent != null && servers.length > ui.addSent) { ui.addSent = null; ui.add = { label: '', url: '', key: '', images: false }; if (ui.key === ADD) ui.key = null; }
-    const accounts = [...state.providers.filter((p) => p.id !== 'local' && p.id !== 'hermes' && (p.on || p.method)), ...servers.map((x) => ({ ...x, server: true })), { id: ADD, add: true }];
+    const accounts = [...state.providers.filter((p) => p.id !== 'local' && (p.on || p.method)), ...servers.map((x) => ({ ...x, server: true })), { id: ADD, add: true }];
     const { box, nav } = paged('accounts', accounts, (p) => (p.add ? addServerRow() : p.server ? serverRow(p) : el('li', { className: `acct${ui.key === p.id ? ' open' : ''}` },
       el('div', { className: 'setting' },
         // Connected: a lit dot by the name, its word in a tooltip (and for screen readers).
@@ -727,8 +726,6 @@
       effortRow('default', model, true),
       String(model?.id || state.model?.id || '').includes('gemini')
         ? el('p', { className: 'note', textContent: 'Tip: Set Effort to Off for faster replies here, or switch Speaking → Voice mode → Live for real-time Gemini Live voice.' }) : null,
-      state.model?.provider === 'hermes' && state.hermes
-        ? el('p', { className: 'note', textContent: `Hermes (${state.hermes.source === 'installed' ? 'system CLI' : state.hermes.source}): ${state.hermes.model || 'configure via hermes model'} · ${state.hermes.home}` }) : null,
       toggle('Lite mode', 'For small or local models. Fewer features.', state.lite, () => act('lite'), 'lite'))]))];
   }
   // Hybrid models: a fast default for chatting, and the jobs that switch to a model picked here, then back. Shown once
@@ -783,10 +780,15 @@
   const codexOptgroup = (cx, current) => el('optgroup', { label: 'Codex (headless)' }, cx?.ok
     ? cx.models.map((m) => el('option', { value: `codex:${m.id}`, textContent: `${m.name} (Codex)`, selected: `codex:${m.id}` === current }))
     : [el('option', { value: '', disabled: true, textContent: `Codex unavailable: ${cx?.reason ?? 'not checked yet.'}` })]);
-  // A subagent's engine and model in one pick: a signed-in provider's model (API or Claude Code), or Codex.
+  const hermesOptgroup = (hm, current) => hm
+    ? el('optgroup', { label: 'Hermes (worker)' }, [el('option', { value: 'hermes:hermes', textContent: hm.model ? `Hermes (${hm.model})` : 'Hermes worker', selected: current === 'hermes:hermes' })])
+    : null;
+  // A subagent's engine and model in one pick: a signed-in provider's model (API or Claude Code), Codex, or Hermes worker.
   const crewSelect = (c, first, cx) => {
     const sel = modelSelect(`${c.label} engine and model`, `crew_${c.id}`, c.value, first, (x) => act(`crew_${c.id}:${x.value}`));
     sel.querySelector('select').append(codexOptgroup(cx, c.value));
+    const hm = hermesOptgroup(state.hermes, c.value);
+    if (hm) sel.querySelector('select').append(hm);
     return sel;
   };
   function subagentGroup() {

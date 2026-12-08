@@ -17,7 +17,7 @@ assert.ok(!createTools({ allowActions: false, ui: () => {}, ask: async () => fal
   const { createMcpTools } = await import('../mcp.mjs');
   const { isYes } = await import('../safety.mjs');
   const extra = createMcpTools({ mcp: {}, ask: async () => null, isYes, checkCall: () => ({ level: 'safe' }) });
-  assert.deepEqual(extra.map((t) => t.name), ['add_connection', 'remove_connection', 'connection_tools', 'use_connection']);
+  assert.deepEqual(extra.map((t) => t.name), ['add_connection', 'login_connection', 'remove_connection', 'connection_tools', 'use_connection']);
   tools.push(...extra);
 }
 

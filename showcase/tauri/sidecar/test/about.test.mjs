@@ -11,7 +11,8 @@ assert.match(mac, /Show NOVA, Ask NOVA…, Ask About an Area…, Stop, Quit Nova
 assert.match(mac, /Look: NOVA, GlayOS or Sarah/);
 assert.match(mac, /Wake word \(say "Hey Nova"/);
 assert.match(mac, /Voice Provider: Pocket TTS, Fish Audio, Gemini or VoiceStudio/);
-assert.match(mac, /Hermes Agent is the default Classic brain/);
+assert.match(mac, /pick your AI provider and model/);
+assert.match(mac, /subordinate background worker/);
 assert.match(win, /bottom right of the taskbar/);
 assert.ok(!/Ask About an Area|Wake word|Voice Control|Cursor, a little arrow/.test(win), 'features this copy lacks are left out');
 assert.match(linux, /AppIndicator extension/);

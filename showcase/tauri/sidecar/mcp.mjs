@@ -70,9 +70,11 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (entry.enabled === false) { live.delete(name); return null; }
     const { cfg, missing } = await resolved(name, entry);
     if (missing.length) { live.set(name, { ok: false, tools: [], needsKey: missing, error: `needs ${missing.join(', ')}` }); return live.get(name); }
+const looksLikeAuthErr = (err) => /\b401\b|unauthori[sz]ed|oauth|auth(?:entication|orization)?\s*(?:required|needed|failed)|sign[ -]?in|login\s*required|invalid[_\s]token|access[_\s]denied/i.test(String(err ?? ''));
     const [r] = await m.connectAllDetailed([cfg]);
-    live.set(name, { ok: !!r?.ok, tools: r?.tools ?? [], error: r?.error ?? null, requiresAuth: !!r?.requiresAuth });
-    log('mcp_connect', { name, ok: !!r?.ok, tools: r?.toolCount ?? 0, error: r?.error ? String(r.error).slice(0, 160) : null });
+    const requiresAuth = !!r?.requiresAuth || (!!entry.url && !r?.ok && looksLikeAuthErr(r?.error));
+    live.set(name, { ok: !!r?.ok, tools: r?.tools ?? [], error: r?.error ?? null, requiresAuth });
+    log('mcp_connect', { name, ok: !!r?.ok, tools: r?.toolCount ?? 0, requiresAuth, error: r?.error ? String(r.error).slice(0, 160) : null });
     return live.get(name);
   }
   /** Connects every enabled server once (the first time a connection is needed); later calls wait for that. */
@@ -90,7 +92,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (v.level === BLOCK) throw new Error(v.reason);
     const m = await getManager();
     const r = await m.probe(toConfig(name, { command, args, url, env, headers, ...(transport ? { type: transport } : {}) }));
-    return { ok: !!r.ok, toolCount: r.toolCount ?? 0, error: r.error ?? null, requiresAuth: !!r.requiresAuth };
+    const requiresAuth = !!r.requiresAuth || (!!url && !r.ok && /\b401\b|unauthori[sz]ed|oauth|auth(?:entication|orization)?\s*(?:required|needed|failed)|sign[ -]?in|login\s*required|invalid[_\s]token|access[_\s]denied/i.test(String(r.error ?? '')));
+    return { ok: !!r.ok, toolCount: r.toolCount ?? 0, error: r.error ?? null, requiresAuth };
   }
 
   /** Saves a server (its secret values to the store) and connects it. secretEnv / secretHeaders: values to keep secret. */
@@ -221,7 +224,12 @@ async function defaultManager() {
 // bridge, stays the same whatever is connected. ask: the input bubble (the chat input); keys typed there go
 // straight to the secret store and never into the conversation.
 const clipText = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
-export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, skipAllow = () => false, openUrl = () => {}, userName = 'the user', keyStore = 'secret store', checkCall }) {
+export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, skipAllow = () => false, openUrl = () => {}, openAuthUrl = null, notifyAuth = () => {}, userName = 'the user', keyStore = 'secret store', checkCall }) {
+  const launchAuth = (serverName) => (u) => {
+    notifyAuth(serverName, u);
+    const fn = openAuthUrl || openUrl;
+    Promise.resolve(fn(u)).catch(() => { try { openUrl(u); } catch {} });
+  };
   const confirm = async (question, ctx, always = false) => {
     if (!always && skipAllow()) return true;
     return isYes(await ask({ placeholder: question, choices: ['Allow', "Don't allow"] }, ctx?.signal));
@@ -269,11 +277,24 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
         const p = await mcp.probe({ name, command, args, url, transport, env: secretEnv, headers: secretHeaders });
         if (!p.ok && !p.requiresAuth) throw new Error(`Couldn't connect to ${name}: ${p.error ?? 'no answer'}. Nothing was saved. Check the server's docs (the command, the address, which keys it needs) and try again, or tell ${userName} what went wrong.`);
         let r = await mcp.add({ name, command, args, url, transport, secretEnv, secretHeaders });
-        if (r?.requiresAuth) {
-          r = await mcp.login(name, (u) => openUrl(u)).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can sign in on the Abilities page's Connections tab.`); });
+        if (r?.requiresAuth || p.requiresAuth) {
+          r = await mcp.login(name, launchAuth(name)).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can complete sign-in via login_connection or on the Abilities page's Connections tab.`); });
         }
         if (!r?.ok) throw new Error(`${name} is saved but not working yet: ${r?.error ?? 'unknown'}.`);
         return `Connected ${name}: ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'}. Use connection_tools to see them. It shows on the Abilities page's Connections tab.`;
+      },
+    },
+    {
+      name: 'login_connection',
+      description: `Open the browser to sign in (OAuth) to a saved remote MCP connection when it needs authentication or its token expired.`,
+      parameters: z.object({ name: z.string().max(32) }),
+      timeoutMs: 6 * 60_000,
+      executionMode: 'sequential',
+      execute: async ({ name }) => {
+        if (!mcp.has(name)) throw new Error(`There's no connection called ${name}.`);
+        const r = await mcp.login(name, launchAuth(name));
+        if (!r?.ok) throw new Error(`${name} sign-in didn't connect yet: ${r?.error ?? 'unknown'}.`);
+        return `Signed in and connected ${name}: ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'} ready.`;
       },
     },
     {

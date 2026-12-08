@@ -1,6 +1,16 @@
 {
   "updates": [
     {
+      "version": "0.7.0",
+      "date": "2026-12-08",
+      "items": [
+        { "kind": "new", "title": "Isolated Nova Virtual Desktop", "text": "Nova tests games and GUIs on her own virtual desktop without touching your mouse." },
+        { "kind": "new", "title": "Inline photos, videos and art", "text": "Show full-color images, play videos inline and draw rich colorful diagrams." },
+        { "kind": "improved", "title": "Google-friendly Nova Browser", "text": "Smooth virtual cursor, persistent logins, console error vision and MCP OAuth login." },
+        { "kind": "improved", "title": "Faster TTS, interrupts and Live", "text": "Zero-lag voice, background job handoff, thinking pose, Gemini 4 Live and auto-update." }
+      ]
+    },
+    {
       "version": "0.6.0",
       "date": "2026-12-08",
       "items": [
@@ -502,14 +512,6 @@
       "date": "2026-11-08",
       "items": [
         { "kind": "fixed", "title": "Drawings follow the screen", "text": "When the page changes under a drawing, Roamies wipes it, in any app." }
-      ]
-    },
-    {
-      "version": "0.1.22",
-      "date": "2026-11-08",
-      "items": [
-        { "kind": "improved", "title": "Replies start sooner", "text": "I cut the wait before Roamies starts talking, and gave each voice more variety." },
-        { "kind": "improved", "title": "Photo cards fit", "text": "Photo cards now size themselves to the picture." }
       ]
     }
   ]

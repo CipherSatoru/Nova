@@ -36,13 +36,10 @@
     cursor = [x, y];
     Nova.ink?.ptr(x, y);
     Nova.askBar?.ptr(x, y);
-    const h = Nova.ptr(x, y, t);
+    const h = Nova.ptr(x, y, t) || !!Nova.mediaHit?.(x, y);
     setHot(h && !handsBusy && !Nova.game);
   };
-  // The shell only sends the cursor when it moves, but what's under a resting cursor can change (an Allow button
-  // grows into place there while a reply is spoken): look again a few times a second, or a click on it goes to the
-  // app below until the mouse moves. Linux sends its click areas on a timer of its own (below).
-  if (!LINUX) setInterval(() => { if (cursor && window.Nova?.ptr) setHot(Nova.ptr(cursor[0], cursor[1]) && !handsBusy && !Nova.game); }, 120);
+  if (!LINUX) setInterval(() => { if (cursor && window.Nova?.ptr) setHot((Nova.ptr(cursor[0], cursor[1]) || !!Nova.mediaHit?.(cursor[0], cursor[1])) && !handsBusy && !Nova.game); }, 120);
   // macOS: a fullscreen game is in front (fullscreen.rs). It holds the cursor, so every click is its own and the
   // Sidekick stops following the cursor (agent.js).
   window.__novaGame = (on) => { if (!window.Nova) return; Nova.game = !!on; if (on) setHot(false); };
@@ -63,6 +60,8 @@
         if (card) grown(card);
         const bar = Nova.askBarRect?.();
         if (bar) grown(bar);
+        const media = Nova.mediaRect?.();
+        if (media) grown(media);
         for (const r of Nova.homeRects?.() ?? []) grown(r);
         const capsule = Nova.notchTakes?.() ? Nova.notchRect?.() : null;
         if (capsule) grown(capsule);
@@ -597,6 +596,11 @@
     else if (m.kind === 'voice') onVoice(m);
     else if (m.kind === 'live') onLive(m);
     else if (m.kind === 'list') Nova.ink?.reminders(m);
+    else if (m.kind === 'media') {
+      if (m.close) Nova.mediaCard?.close();
+      else Nova.mediaCard?.show(m, { onOpen: (url) => send({ type: 'open_url', url }) });
+      syncLinuxRects(true);
+    }
     else if (m.kind === 'front_window') Nova.sidebar?.front(m);
     else if (m.kind === 'panel_bounds') Nova.panelBounds = Array.isArray(m.rect) && m.rect.length === 4 ? m.rect : null;
   };
@@ -609,12 +613,13 @@
   // reminders card does while it shows (it goes by itself in a few seconds).
   // A voice turn counts too: on macOS the sidekick steps away while the mic is on and until the answer shows.
   // So does a Live call, open or being made: Esc hangs it up, the same hang-up as a tap of the talk chord.
-  const up = () => !!(liveOn || getAgent()?.visible || Nova.notch?.active || ask || Nova.panel?.isOpen || Nova.ink?.playing || Nova.ink?.loose || Nova.ink?.reminding || hearing || waveTurn || Nova.voiceOut?.playing());
+  const up = () => !!(liveOn || getAgent()?.visible || Nova.notch?.active || ask || Nova.panel?.isOpen || Nova.mediaCard?.isOpen || Nova.ink?.playing || Nova.ink?.loose || Nova.ink?.reminding || hearing || waveTurn || Nova.voiceOut?.playing());
   function onEsc() {
     dropAutoListen();
     const a = getAgent();
     if (!a || !up()) return;
     if (ask) { finishAsk(null); return; }
+    if (Nova.mediaCard?.isOpen) { Nova.mediaCard.close(); syncLinuxRects(true); return; }
     if (liveOn) { send({ type: 'live_hangup', via: 'esc' }); return; }
     if (hearing) { hearing = false; send({ type: 'listen_cancel' }); return; }
     if (responding || Nova.voiceOut?.playing()) { send({ type: 'menu', id: 'stop', via: 'esc' }); Nova.voiceOut?.stop(); return; }

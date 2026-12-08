@@ -475,16 +475,50 @@ async function imageData(url, opts) {
   if (!IMAGE.test(type)) throw new Error("That link isn't a picture.");
   return `data:${type};base64,${buf.toString('base64')}`;
 }
-/** A named thing's picture: its Wikipedia summary thumbnail (query), or a picture URL the model already found. */
+/** A named thing's picture: Wikipedia summary, Wikipedia search fallback, Wikimedia Commons photo search, or a direct URL. */
 export async function photoFor({ query, url }, { fetchImpl = fetch } = {}) {
-  if (url) return { src: await imageData(url, { fetchImpl, max: LIMITS.photoBytes }), credit: new URL(url).hostname.replace(/^www\./, '') };
-  // Titles are case-sensitive after the first letter, which Wikipedia always capitalises.
-  const title = String(query).trim().replace(/\s+/g, '_'), page = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.charAt(0).toUpperCase() + title.slice(1))}`;
-  const { buf } = await getChecked(page, { fetchImpl, max: 200_000, accept: 'application/json' });
-  let j; try { j = JSON.parse(buf.toString('utf8')); } catch { throw new Error(`No Wikipedia page for "${query}".`); }
-  const pic = j?.thumbnail?.source ?? j?.originalimage?.source;
-  if (!pic) throw new Error(`Wikipedia has no picture for "${query}".`);
-  return { src: await imageData(pic, { fetchImpl, max: LIMITS.photoBytes }), title: j.title ?? query, credit: 'Wikipedia' };
+  if (url) return { src: await imageData(url, { fetchImpl, max: LIMITS.photoBytes }), credit: new URL(url).hostname.replace(/^www\./, ''), url };
+  const q = String(query ?? '').trim();
+  if (!q) throw new Error('Give a query or url for the photo.');
+  // 1. Direct Wikipedia REST summary (fastest for exact topics).
+  const title = q.replace(/\s+/g, '_');
+  const page = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.charAt(0).toUpperCase() + title.slice(1))}`;
+  try {
+    const { buf } = await getChecked(page, { fetchImpl, max: 200_000, accept: 'application/json' });
+    const j = JSON.parse(buf.toString('utf8'));
+    const pic = j?.thumbnail?.source ?? j?.originalimage?.source;
+    if (pic) return { src: await imageData(pic, { fetchImpl, max: LIMITS.photoBytes }), title: j.title ?? q, credit: 'Wikipedia', url: pic };
+  } catch {}
+  // 2. Wikipedia search + pageimages (handles everyday phrases like "cute monkey", "red panda", "tokyo skyline").
+  try {
+    const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=5&prop=pageimages&piprop=thumbnail&pithumbsize=720&format=json`;
+    const { buf } = await getChecked(searchUrl, { fetchImpl, max: 250_000, accept: 'application/json' });
+    const j = JSON.parse(buf.toString('utf8'));
+    const pages = Object.values(j?.query?.pages ?? {}).sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
+    for (const p of pages) {
+      const pic = p?.thumbnail?.source;
+      if (!pic) continue;
+      try {
+        return { src: await imageData(pic, { fetchImpl, max: LIMITS.photoBytes }), title: p.title ?? q, credit: 'Wikipedia', url: pic };
+      } catch {}
+    }
+  } catch {}
+  // 3. Wikimedia Commons file search (broad real-world photos when Wikipedia has no article thumbnail).
+  try {
+    const commonsUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(`${q} filetype:bitmap`)}&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=720&format=json`;
+    const { buf } = await getChecked(commonsUrl, { fetchImpl, max: 300_000, accept: 'application/json' });
+    const j = JSON.parse(buf.toString('utf8'));
+    const pages = Object.values(j?.query?.pages ?? {}).sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
+    for (const p of pages) {
+      const info = p?.imageinfo?.[0];
+      const pic = info?.thumburl || info?.url;
+      if (!pic || (info?.mime && !/^image\/(jpeg|png|webp|gif)$/i.test(info.mime))) continue;
+      try {
+        return { src: await imageData(pic, { fetchImpl, max: LIMITS.photoBytes }), title: q, credit: 'Wikimedia Commons', url: pic };
+      } catch {}
+    }
+  } catch {}
+  throw new Error(`Could not find a public photo for "${q}".`);
 }
 // What a model can be shown: not a drawing file (svg) or an icon.
 const LOOKABLE = /^image\/(png|jpe?g|gif|webp)$/;

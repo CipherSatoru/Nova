@@ -120,7 +120,7 @@ console.log('mcp ok');
   const m = createMcp({ secrets, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
   const opened = [];
   const T = Object.fromEntries(createMcpTools({ mcp: m, ask, isYes, skipAllow: () => skip, openUrl: (u) => opened.push(u), userName: 'Ken', checkCall: checkMcpCall }).map((t) => [t.name, t]));
-  assert.deepEqual(Object.keys(T), ['add_connection', 'remove_connection', 'connection_tools', 'use_connection']);
+  assert.deepEqual(Object.keys(T), ['add_connection', 'login_connection', 'remove_connection', 'connection_tools', 'use_connection']);
 
   // Said no: nothing is asked for, nothing saved.
   answers = [null];

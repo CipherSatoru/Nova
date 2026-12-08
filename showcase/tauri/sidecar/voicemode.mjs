@@ -4,6 +4,7 @@ export const VOICE_MODES = ['classic', 'live'];
 export const DEFAULT_VOICE_MODE = 'classic';
 export const DEFAULT_LIVE_MODEL = 'gemini-3.8-live';
 export const LIVE_MODELS = [
+  { id: 'gemini-4-live', name: 'Gemini 4 Live' },
   { id: 'gemini-3.8-live', name: 'Gemini 3.8 Live' },
   { id: 'gemini-2.5-flash-native-audio-preview-12-2025', name: 'Gemini 2.5 Flash Live' },
   { id: 'gemini-2.0-flash-live-preview-04-09', name: 'Gemini 2.0 Flash Live' },

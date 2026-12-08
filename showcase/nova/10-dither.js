@@ -627,46 +627,49 @@
           if (act) {
             act.a += dt;
             m.mode = 'rest'; m.rest = Math.max(m.rest, 0.3);
-            if (act.a >= act.dur) { act = null; m.rest = rand(0.4, 1.2); nextAct = rand(2.5, 5); }
+            if (act.a >= act.dur) { act = null; m.rest = rand(0.6, 1.4); nextAct = rand(9, 16); }
           } else if (!performing && !m.native && !plug?.busy?.() && env.sleepy < 0.5 && !m.dragging && !m.flung && (nextAct -= dt) <= 0) {
-            startAct(ACTS[actIdx++ % ACTS.length]);
+            // Subtle, non-showy idle check-in (gentle wave or calm nod rather than loud confetti/stomp spam).
+            startAct(actIdx++ % 2 === 0 ? 'wave' : 'motivate');
           }
           const A = act?.name, a = act?.a ?? 0;
-          // A speech bubble is up: keep the gesture, skip the confetti, steam and flames, hop lower.
+          // A speech bubble is up: keep the gesture, skip extra particles, stay calm and expressive.
           const calm = !!plug?.calm?.();
           let tl = [-0.55, 0.2], tr = [0.55, 0.2];
           ox = 0; oy = 0;
           if (A === 'wave') {
-            tr = [1.05 + 0.16 * Math.sin(a * 13), -0.62 + 0.05 * Math.cos(a * 13)]; tl = [-1.0, 0.32];
-            face.set('happy', 0.15);
+            // Warm, natural wave with gentle tilt.
+            tr = [0.96 + 0.14 * Math.sin(a * 9.5), -0.52 + 0.05 * Math.cos(a * 9.5)]; tl = [-0.82, 0.32];
+            oy = -Math.sin(a * 3.2) * R * 0.03;
+            face.set('happy', 0.18);
           } else if (A === 'hype') {
-            const p = Math.sin(a * 10);
-            tr = [0.92, -0.95 - 0.3 * Math.max(0, p)]; tl = [-0.92, -0.95 - 0.3 * Math.max(0, -p)];
-            const hop = Math.abs(Math.sin(a * 6.5));
-            oy = -hop * R * (calm ? 0.1 : 0.26);
-            if (hop < 0.12 && prevHop >= 0.12) { sq.kick(6); S('hop'); }
+            // Expressive celebratory lift without excessive jumping or confetti spam.
+            const p = Math.sin(a * 6.5);
+            tr = [0.88, -0.78 - 0.18 * Math.max(0, p)]; tl = [-0.88, -0.78 - 0.18 * Math.max(0, -p)];
+            const hop = Math.abs(Math.sin(a * 4.5));
+            oy = -hop * R * (calm ? 0.05 : 0.13);
+            if (hop < 0.12 && prevHop >= 0.12) { sq.kick(3.5); S('hop'); }
             prevHop = hop;
-            face.set('happy', 0.15);
-            if (!calm && Math.random() < dt * 30) spawn(m.x + rand(-R, R), m.y - R * 1.1 + oy, rand(-130, 130), rand(-280, -120), 540, [L, L - 1, 1][(Math.random() * 3) | 0], 0, 0.8);
+            face.set('happy', 0.18);
+            if (!calm && Math.random() < dt * 8) spawn(m.x + rand(-R * 0.7, R * 0.7), m.y - R * 1.0 + oy, rand(-55, 55), rand(-140, -70), 260, [L, L - 1][(Math.random() * 2) | 0], 0, 0.65);
           } else if (A === 'remind') {
             let dx = 1, dy = 0.3;
             if (env.mouse.active) { dx = env.mouse.x - m.x; dy = env.mouse.y - m.y; }
-            const dd = Math.hypot(dx, dy) || 1, jab = 1.18 + 0.2 * Math.max(0, Math.sin(a * 11));
-            const point = [(dx / dd) * jab, (dy / dd) * jab * 0.8], hip = [-Math.sign(dx || 1) * 0.98, 0.36];
+            const dd = Math.hypot(dx, dy) || 1, jab = 1.06 + 0.12 * Math.max(0, Math.sin(a * 7.5));
+            const point = [(dx / dd) * jab, (dy / dd) * jab * 0.75], hip = [-Math.sign(dx || 1) * 0.86, 0.34];
             if (dx >= 0) { tr = point; tl = hip; } else { tl = point; tr = hip; }
-            if (Math.sin(a * 11) > 0.97) sq.kick(1.5);
           } else if (A === 'upset') {
-            tl = [0.36, 0.56]; tr = [-0.36, 0.62];
-            const burst = a % 0.9 < 0.32;
-            ox = burst ? Math.sin(a * 48) * R * 0.05 : 0;
-            if (burst && !act.stomped) { sq.kick(8); act.stomped = true; S('stomp'); }
-            if (!burst) act.stomped = false;
-            if (!calm && Math.random() < dt * 16) { const s = Math.random() < 0.5 ? -1 : 1; spawn(m.x + s * R * 0.55, m.y - R * 0.8, s * rand(10, 45), rand(-120, -60), -25, Math.max(1, L - 1), 1, 1.1); }
+            // Expressive disappointed shrug/sigh rather than violent shaking.
+            tl = [0.32, 0.54]; tr = [-0.32, 0.58];
+            const sigh = Math.sin(a * 3.4);
+            oy = sigh > 0 ? sigh * R * 0.05 : 0;
+            ox = Math.sin(a * 12) * R * 0.018 * Math.exp(-a * 0.9);
           } else if (A === 'motivate') {
-            const p = Math.max(0, Math.sin(a * 8));
-            tr = [0.95, -0.82 - 0.32 * p]; tl = [-0.6, 0.32];
-            oy = -p * R * 0.07;
-            if (!calm && Math.random() < dt * 14) spawn(m.x + rand(-R * 1.15, R * 1.15), m.y + R * rand(0, 0.7), 0, rand(-170, -80), -30, L, 2, 0.9);
+            // Focused, encouraging nod and subtle upward lift.
+            const p = Math.max(0, Math.sin(a * 5.2));
+            tr = [0.84, -0.62 - 0.18 * p]; tl = [-0.58, 0.32];
+            oy = -p * R * 0.05;
+            if (!calm && Math.random() < dt * 5) spawn(m.x + rand(-R * 0.7, R * 0.7), m.y + R * rand(-0.2, 0.3), 0, rand(-90, -45), -15, L, 0, 0.7);
           }
           pose = m.dragging || performing ? null : plug?.pose?.(dt, env) ?? null;
           if (pose) {
@@ -835,6 +838,17 @@
             if (q.size === 1) disc(gx, gy, q.life > 0.5 ? 1 : 0, q.life > 0.5 ? 1 : 0, q.lvl);
             else if (q.size === 2 && q.life > 0.45) { put(gx, gy, q.lvl); put(gx - 1, gy, q.lvl - 1); put(gx + 1, gy, q.lvl - 1); put(gx, gy - 1, q.lvl - 1); put(gx, gy + 1, q.lvl - 1); }
             else put(gx, gy, q.lvl);
+          }
+          if (pose?.mode === 'think' && form !== 'cursor') {
+            // Dedicated thinking halo: three softly orbiting luminous thought pips above Nova's head.
+            for (let i = 0; i < 3; i++) {
+              const ang = t * 2.1 + (i * Math.PI * 2) / 3;
+              const px = Math.round((bx + Math.cos(ang) * R * 0.68) / P);
+              const py = Math.round((by - R * 1.24 + Math.sin(ang) * R * 0.16) / P);
+              const bright = Math.sin(t * 3.8 - i * 1.2) > 0.15 ? L : Math.max(1, L - 1);
+              put(px, py, bright);
+              if (bright === L) put(px + 1, py, Math.max(1, L - 2));
+            }
           }
           if (act && act.a > 0.18 && act.a < act.dur - 0.15 && !plug?.calm?.()) {
             const icon = { wave: 'heart', hype: 'bolt', remind: act.a % 1.2 < 0.6 ? 'excl' : 'clock', upset: 'anger', motivate: 'flame' }[A];

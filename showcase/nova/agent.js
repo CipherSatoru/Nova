@@ -1144,7 +1144,19 @@
     function bubblePose(dt) {
       {
         const t = now;
-        if (!b) return null;
+        if (!b) {
+          if (presence.working) {
+            const breath = Math.sin(t * 2.1), sway = Math.sin(t * 1.15);
+            return {
+              arms: 0.9,
+              tl: [-0.26 + sway * 0.03, 0.24 + breath * 0.025],
+              tr: [0.84 + Math.cos(t * 1.8) * 0.05, 0.36 + Math.sin(t * 2.4) * 0.04],
+              ox: sway * k.R * 0.03, oy: breath * k.R * 0.03,
+              mouth: 'flat', brow: 'raised', mode: 'think',
+            };
+          }
+          return null;
+        }
         if (b.input?.listen) {
           const lv = b.input.level, wig = Math.sin(t * 7) * 0.04 * lv;
           return {
@@ -1157,9 +1169,17 @@
           return { arms: 0.8, tl: [-0.42, 0.95 + bob], tr: [0.42, 0.95 - bob], oy: typing ? -k.R * 0.025 : 0, mouth: typing ? 'o' : 'flat', brow: b.text ? null : 'raised' };
         }
         if (b.kind === 'thought') {
+          // Contemplative thinking pose: hand near chin, gentle breathing float, subtle idea-tracing gesture.
+          const breath = Math.sin(t * 2.1), sway = Math.sin(t * 1.15);
           return {
-            arms: 1, tl: [-0.08, 0.5 + Math.sin(t * 2) * 0.03], tr: [0.98, 0.34], ox: Math.sin(t * 1.3) * k.R * 0.04,
-            mouth: Math.sin(t * 0.9) > 0.6 ? 'o' : 'flat', brow: 'raised', mode: 'think',
+            arms: 1,
+            tl: [-0.26 + sway * 0.03, 0.24 + breath * 0.025],
+            tr: [0.84 + Math.cos(t * 1.8) * 0.05, 0.36 + Math.sin(t * 2.4) * 0.04],
+            ox: sway * k.R * 0.035,
+            oy: breath * k.R * 0.035,
+            mouth: Math.sin(t * 1.1) > 0.75 ? 'o' : 'flat',
+            brow: Math.sin(t * 0.7) > 0.2 ? 'raised' : 'determined',
+            mode: 'think',
           };
         }
         const talking = b.shown < b.text.length || !!R.voiceOut?.playing();
@@ -1284,7 +1304,12 @@
           if (ch) ch.hover = b.hover ? ch.rects.findIndex((r) => env.mouse.x >= r[0] && env.mouse.x <= r[0] + r[2] && env.mouse.y >= r[1] - 2 && env.mouse.y <= r[1] + r[3] + 3) : -1;
           step(b, dt, env);
           if (b?.input?.listen && !tool) { face.lookX = R.damp(face.lookX, 0.25, 6, dt); face.lookY = R.damp(face.lookY, 0.05, 6, dt); }
-          else if (b && (b.kind === 'thought' || b.input) && !tool) { face.lookX = R.damp(face.lookX, clamp((b.x.x + b.w.x / 2 - m.x) / 160, -0.9, 0.9), 6, dt); face.lookY = R.damp(face.lookY, b.below ? 0.8 : -0.85, 6, dt); }
+          else if (b && b.kind === 'thought' && !tool) {
+            // Contemplative upward scanning gaze while thinking.
+            face.lookX = R.damp(face.lookX, Math.sin(now * 0.85) * 0.55, 3.5, dt);
+            face.lookY = R.damp(face.lookY, -0.42 + Math.cos(now * 1.3) * 0.12, 3.5, dt);
+          }
+          else if (b && b.input && !tool) { face.lookX = R.damp(face.lookX, clamp((b.x.x + b.w.x / 2 - m.x) / 160, -0.9, 0.9), 6, dt); face.lookY = R.damp(face.lookY, b.below ? 0.8 : -0.85, 6, dt); }
         }
         if (tool) {
           tool.age += dt;

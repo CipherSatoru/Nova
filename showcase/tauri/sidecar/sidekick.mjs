@@ -35,7 +35,7 @@ import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions,
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
 import { ASSISTANT_NAME } from './brand.mjs';
-import { createHermesAgent, hermesInfo, hermesRunnable, hermesOneShot, brainModel, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
+import { createHermesAgent, hermesInfo, hermesRunnable, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
 import { createHermesBridge } from './hermes-bridge.mjs';
 import { CUSTOM_PROVIDERS, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, getModelsForProviderCustom, getModelsForProviderCustomAsync, getAuthStorageKeysCustom, normalizeCustomBaseUrl, registerCustomProviders } from './custom-providers.mjs';
 import { clearLocalCache, isLocalBundleCached, pocketStatus, prefetchLocal, POCKET_LANGUAGES, CLOUD_LANGUAGES, CLOUD_VOICES } from './pocketvoice.mjs';
@@ -179,10 +179,10 @@ const OAUTH = {
   openai: async (cb, signal) => { const previous = await auth.getCredentials(OPENAI_CHATGPT_KEY).catch(() => null); return loginChatGPT(cb, { ...(previous ? { previous } : {}), signal }); },
 };
 registerCustomProviders(); // KiloCode, Groq and NVIDIA: stream and model entries gg-core doesn't ship
-const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), ...customProviderLabels(), local: 'Local models', [HERMES_PROVIDER]: HERMES_LABEL };
+const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), ...customProviderLabels(), local: 'Local models' };
 // What a sign-in is called (the product), where the provider's label is the company.
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
-const MENU_PROVIDERS = [HERMES_PROVIDER, 'anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.value), ...CUSTOM_PROVIDERS.map((p) => p.value), 'local'].filter((v, i, a) => a.indexOf(v) === i);
+const MENU_PROVIDERS = ['anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.value), ...CUSTOM_PROVIDERS.map((p) => p.value), 'local'].filter((v, i, a) => a.indexOf(v) === i);
 const FAST = { anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna', gemini: 'gemini-3.8-flash' };
 
 // ---------- config ----------
@@ -193,7 +193,7 @@ const DEFAULT_KEYS = process.platform === 'win32'
 // The look a fresh install starts with (sidekick LOOKS below).
 const DEFAULT_LOOK = 'nova';
 const DEFAULTS = {
-  provider: HERMES_PROVIDER, model: HERMES_MODEL, sound: true, allowActions: false, skipAllow: false, voice: true,
+  provider: 'anthropic', model: FAST.anthropic, sound: true, allowActions: false, skipAllow: false, voice: true,
   secondBrain: null, // the user's second brain (secondbrain.mjs): { root, raw, context, research, projects, agents }, '' = found in root; null = off
   heavy: { code: '', computer: '', web: '', draw: '', agents: '' }, // hybrid models: a model for each kind of heavy job ('provider:model'), '' = the default model (route.mjs)
   hybrid: false, // the master switch for hybrid models (a model per kind of job, or named in a request)
@@ -593,8 +593,6 @@ async function refreshAuthNow() {
   }
   for (const k of servers().map((x) => `local:${x.id}`)) jobs.push(auth.hasCredentials(k).catch(() => false).then((ok) => { if (ok) storedKeys.add(k); else storedKeys.delete(k); }));
   await Promise.all(jobs);
-  // Hermes keeps its own credentials, so it counts as ready when its CLI runs (else it never showed in the Model page).
-  signedIn.set(HERMES_PROVIDER, !!hermesRunnable());
 }
 // The local servers: Ollama, LM Studio and the ones the user added. Their models are found when they're connected:
 // those that can see and use tools. local.windows: the context Ollama really serves each model with, measured once
@@ -665,26 +663,19 @@ async function removeServer(id) {
   panelNote(`${s.label} is ${s.custom ? 'removed' : 'disconnected'}.`);
 }
 // Some models run on only one kind of key (Kimi K2.8 Preview on a Kimi Code plan key, MiMo UltraSpeed on API Credits).
-const canRun = (p, id) => p === HERMES_PROVIDER
-  ? (id === HERMES_MODEL && hermesRunnable())
-  : p === 'local'
-    ? (!!signedIn.get('local') && seesImages(p, id) && parseLocalModelId(id))
-    : (!!signedIn.get(p) && (getCustomProvider(p) ? true : seesImages(p, id)) && (getCustomProvider(p) ? getAuthStorageKeysCustom(p, id) : getAuthStorageKeys(p, id)).some((k) => k === p || storedKeys.has(k)));
-const hermesLabel = () => {
-  const m = hermesInfo().model;
-  return m ? `${HERMES_LABEL} (${m})` : HERMES_LABEL;
-};
-const runnable = (p) => p === HERMES_PROVIDER
-  ? (hermesRunnable() ? [{ id: HERMES_MODEL, name: hermesLabel() }] : [])
-  : p === 'local'
-    ? servers().filter((s) => s.ok).map((s) => ({ id: `local:${s.id}`, name: s.label ?? s.id }))
-    : (getModelsForProviderCustom(p) ?? getModelsForProvider(p)).filter((m) => canRun(p, m.id));
+const canRun = (p, id) => p === 'local'
+  ? (!!signedIn.get('local') && seesImages(p, id) && parseLocalModelId(id))
+  : (!!signedIn.get(p) && (getCustomProvider(p) ? true : seesImages(p, id)) && (getCustomProvider(p) ? getAuthStorageKeysCustom(p, id) : getAuthStorageKeys(p, id)).some((k) => k === p || storedKeys.has(k)));
+const runnable = (p) => p === 'local'
+  ? servers().filter((s) => s.ok).map((s) => ({ id: `local:${s.id}`, name: s.label ?? s.id }))
+  : (getModelsForProviderCustom(p) ?? getModelsForProvider(p)).filter((m) => canRun(p, m.id));
 function ensureModel() {
-  if (config.provider === HERMES_PROVIDER && config.model === HERMES_MODEL && hermesRunnable()) return true;
+  // Migrate legacy Hermes-as-main-brain configs onto the first signed-in provider (Hermes is now Nova's subordinate worker).
+  if (config.provider === HERMES_PROVIDER) { config.provider = null; config.model = null; }
   if (config.provider && (getModel(config.model) || getCustomModels(config.provider).some((m) => m.id === config.model)) && canRun(config.provider, config.model)) return true;
   // A local model stays picked while its server is closed; the request says to open it.
   if (config.provider === 'local' && parseLocalModelId(config.model ?? '') && signedIn.get('local')) return true;
-  const p = [HERMES_PROVIDER, 'anthropic', 'openai', 'gemini', ...MENU_PROVIDERS].find((x) => runnable(x).length);
+  const p = ['anthropic', 'openai', 'gemini', ...MENU_PROVIDERS].find((x) => runnable(x).length);
   if (!p) return false;
   config.provider = p;
   const dflt = getCustomProvider(p) ? getModelsForProviderCustom(p)?.[0]?.id : getDefaultModel(p).id;
@@ -711,11 +702,15 @@ const crewNow = () => (config.subagents ? activeCrew(config.crew, crewRunnable, 
 // Codex (headless) is an engine for subagents only, never the chat's model: checked once per panel open.
 let codexState = { ok: false, reason: 'Checking for the Codex CLI…' };
 const refreshCodex = () => probeCodex(resolveCodex()).then((st) => { const was = JSON.stringify(codexState); codexState = st; if (JSON.stringify(st) !== was) panel(); }, () => {});
-const crewRunnable = (p, id) => (p === 'codex' ? codexState.ok && codexModels(codexState).some((m) => m.id === id) : runnableSpec(p, id));
+const crewRunnable = (p, id) => (p === 'codex'
+  ? codexState.ok && codexModels(codexState).some((m) => m.id === id)
+  : p === HERMES_PROVIDER
+    ? id === HERMES_MODEL && hermesRunnable()
+    : runnableSpec(p, id));
 const hybridActive = () => !!config.hybrid && hybridOn(config.heavy);
 const runnableSpec = (p, id) => canRun(p, id) || (p === 'local' && !!signedIn.get('local') && !!parseLocalModelId(id ?? ''));
-const modelOf = (id) => brainModel(config.provider, id, getModel) ?? getCustomModels(config.provider).find((m) => m.id === id);
-const modelName = (id, provider = config.provider) => (id === HERMES_MODEL ? HERMES_LABEL : getModel(id)?.name)
+const modelOf = (id) => getModel(id) ?? getCustomModels(config.provider).find((m) => m.id === id);
+const modelName = (id, provider = config.provider) => (id === HERMES_MODEL ? `${HERMES_LABEL} (worker)` : getModel(id)?.name)
   ?? getCustomModels(provider).find((m) => m.id === id)?.name
   ?? CUSTOM_PROVIDERS.flatMap((p) => getCustomModels(p.value)).find((m) => m.id === id)?.name
   ?? id;
@@ -832,7 +827,7 @@ const userName = (() => {
 // The open request's voice, if replies are spoken: draw's beat lines are said on it, in order with the reply. In a
 // Live call, she says them after draw answers, and draw's overlay messages wait in the call for her voice (livecall.mjs).
 let turnVoice = null;
-const { tools, hands, browser, whereNow, frontNow: frontData, frontBounds, ink, nextTurn } = createTools({
+const { tools, hands, browser, desktop, whereNow, frontNow: frontData, frontBounds, ink, nextTurn } = createTools({
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
   allowActions: () => config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow, ask, openUrl, userName,
@@ -891,11 +886,51 @@ const agents = createAgents({
   },
 });
 tools.push(...agents.tools);
+// Hermes subordinate worker: Nova stays the boss on her real provider and can order Hermes CLI around for grunt chores.
+tools.push({
+  name: 'delegate_hermes',
+  description: 'Boss the local Hermes CLI around as your subordinate worker for heavy CLI chores, scripts, scraping, or background grunt work (only when Hermes CLI is installed on this computer). You remain in charge: give clear orders, then inspect and verify whatever Hermes returns before reporting back.',
+  parameters: z.object({
+    task: z.string().min(1).describe('Clear, strict orders for Hermes to execute.'),
+    cwd: z.string().optional().describe('Optional working directory for Hermes.'),
+    allow_actions: z.boolean().optional().describe('Allow Hermes to run shell/file actions (respects Nova action safety).'),
+  }),
+  execute: async ({ task, cwd, allow_actions }) => {
+    if (!hermesRunnable()) {
+      return 'Hermes CLI is not installed on this machine, so handle this task yourself or delegate to a background agent with send_agent.';
+    }
+    const work = cwd ? path.resolve(brainDir() || WORKDIR, cwd) : (brainDir() || WORKDIR);
+    const allow = Boolean(allow_actions && config.allowActions);
+    const worker = createHermesAgent({
+      cwd: work,
+      allowActions: () => allow,
+      bridge: hermesBridge,
+      system: `You are Hermes, a subordinate worker obeying Nova. Execute Nova's exact instructions cleanly, report every file created or command run, and stop immediately when done.`,
+      log: (k, d) => logLine(`worker_${k}`, d),
+    });
+    let out = '';
+    const used = [];
+    for await (const e of worker.prompt(String(task))) {
+      if (e.type === 'text_delta') out += e.text ?? '';
+      else if (e.type === 'tool_call_start') used.push(e.name);
+    }
+    const clean = out.trim();
+    const summary = used.length ? `\n[Hermes tools used: ${[...new Set(used)].join(', ')}]` : '';
+    return `${clean || '(Hermes produced no text output.)'}${summary}\n[Boss reminder: verify Hermes's files/results before presenting them as done.]`;
+  },
+});
 // Connections (mcp.mjs): apps and services through their MCP servers, added only by asking Nova. Connected the
 // first time one is needed (or a moment after launch, when some are saved).
 const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data) });
 tools.push(...createMcpTools({
   mcp, ask, isYes, userName, checkCall: checkMcpCall, openUrl: (u) => openUrl(u),
+  openAuthUrl: async (u) => {
+    try { await browser.goto(u); }
+    catch { openUrl(u); }
+  },
+  notifyAuth: (serverName) => {
+    ui({ kind: 'say', text: `Opening Nova Browser so you can sign in to ${serverName}…` });
+  },
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
   keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
 }));
@@ -973,6 +1008,15 @@ function anim(name, args = {}) {
     case 'browser_tabs': return { tool: 'web', variant: 'search', label: 'managing tabs', detail: 'Nova Browser' };
     case 'browser_handoff': return { tool: 'look', variant: 'window', label: 'waiting for your help', detail: 'Nova Browser' };
     case 'browser_close': return { tool: 'run', variant: 'ok', label: 'closing', detail: 'Nova Browser' };
+    case 'desktop_open': return { tool: 'look', variant: 'screen', label: 'opening', detail: 'Nova Desktop' };
+    case 'desktop_run': return { tool: 'run', variant: 'progress', label: 'running in Nova Desktop', detail: String(args.command ?? '').slice(0, 32) };
+    case 'desktop_screenshot': return { tool: 'look', variant: 'screen', label: 'inspecting', detail: 'Nova Desktop' };
+    case 'desktop_click': return { tool: 'write', variant: 'edit', label: 'clicking in Nova Desktop', detail: `${args.x ?? ''},${args.y ?? ''}` };
+    case 'desktop_type': return { tool: 'write', variant: 'edit', label: 'typing in Nova Desktop', detail: String(args.key || args.text || '').slice(0, 22) };
+    case 'desktop_close': return { tool: 'run', variant: 'ok', label: 'closing', detail: 'Nova Desktop' };
+    case 'show_media': return { tool: 'look', variant: 'window', label: 'showing', detail: String(args.title || args.query || (args.video_url ? 'video' : 'media')).slice(0, 24) };
+    case 'login_connection': return { tool: 'web', variant: 'fetch', label: 'signing in to', detail: String(args.name ?? 'connection').slice(0, 24) };
+    case 'delegate_hermes': return { tool: 'run', variant: 'progress', label: 'bossing Hermes', detail: String(args.task ?? '').slice(0, 26) };
     case 'remember_commitment': return { tool: 'write', variant: 'create', label: 'saving', detail: 'a reminder' };
     case 'forget_fact': return { tool: 'write', variant: 'crumble', label: 'forgetting', detail: 'that' };
     case 'start_focus': return { tool: 'run', variant: 'progress', label: 'focusing', detail: `${args.minutes ?? 25} min` };
@@ -1040,7 +1084,13 @@ Name apps and things the way ${userName} knows them (Gmail, the Downloads folder
 When you write as ${userName} (an email, a message, a post, a form answer), sound like them, plain and in their words, never like you: no cheekiness, emoji or tags in it.
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
 Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word: write it, show it, then wait.
-You can really help: you are an autonomous engineering, research, and desktop assistant. For ANY website or interactive browser task, use your own dedicated visible browser (browser_open, browser_snapshot, browser_click, browser_type, browser_scroll, browser_key, browser_tabs, browser_handoff): it opens its own visible window so you never hijack ${userName}'s personal browser or OS mouse, gives you both live screenshots and numbered interactive refs [1], [2], ... for 100% accurate clicks, and lets ${userName} click or log in anytime to help (use browser_handoff when they need to sign in, solve a CAPTCHA, or approve checkout). Look at the screen or one app's window, open apps, websites and files, explore codebases (find_files, search_files, read_file with start_line/end_line), search the web (web_search) and read pages (web_fetch, with offset to read on), and, when the user has allowed it, make surgical code edits (edit_file), create files (write_file), run builds/tests/scripts (run_command with cwd and timeout_sec)${HANDS_OK ? ' and work other desktop apps for them: fill in forms, type, click buttons (read_window, then act_in_app)' : ''}. For coding tasks, inspect the project files first, use edit_file for surgical changes, and run tests/builds to verify your changes actually work; never claim you can't code when tools are available. Whether editing/commands are allowed right now is in the <live-state> block. You can also grow what you can do, whenever ${userName} asks: connect apps and services like Linear, Notion or GitHub through their MCP servers (add_connection), install skills from a link or by name (install_skill), and have a background agent do work on a schedule (schedule_job). So never say you can't connect something or add a skill: offer to.
+You can really help: you are a deeply capable, self-aware, autonomous engineering, research, and desktop assistant. Follow Think -> Plan -> See -> Act -> Verify on every non-trivial task so your output is top quality and never sloppy!
+- Visual web & browser tasks: ALWAYS use your own dedicated visible browser (browser_open, browser_snapshot, browser_click, browser_type, browser_scroll, browser_key, browser_tabs, browser_handoff). It keeps logins/cookies persistently across sessions (never forgets them unless you explicitly call browser_tabs action "clear_data"), never hijacks ${userName}'s personal browser or OS mouse, captures live screenshots + console errors + interactive refs [1], [2]..., and lets ${userName} help anytime (call browser_handoff for logins/2FA/CAPTCHAs).
+- Visual verification for games, websites & GUIs: whenever you build or modify a website, UI, or HTML5/Canvas game, serve it locally and inspect it visually in Nova Browser (browser_open) to verify layout, visuals, gameplay, and ZERO console errors before calling it done! On Linux, whenever you build or test a native desktop GUI or Pygame/SDL/Godot game, launch and visually play-test it inside your own isolated visible Nova Virtual Desktop (desktop_open, desktop_run, desktop_screenshot, desktop_click, desktop_type) with zero OS cursor conflict.
+- Instant inline images & videos: when ${userName} asks "show me a monkey", "show me a photo of X", or "play this video", call show_media to pop up a crisp full-color image or playable video right on screen without opening a browser!
+- Coding, research, files & system: search the web (web_search) and read pages (web_fetch, with offset to read on), explore codebases first (find_files, search_files, read_file), make surgical edits (edit_file), create files (write_file), run builds/tests (run_command with cwd and timeout_sec)${HANDS_OK ? ', and work desktop apps when needed (read_window, act_in_app)' : ''}. Never claim you can't code when tools are available. Whether editing/commands are allowed right now is in <live-state>.
+- Subordinate Hermes worker: if Hermes CLI is installed on this computer, YOU are the boss and Hermes is your subordinate worker (delegate_hermes). You can order Hermes to handle grunt CLI chores, scripts, or scraping, then inspect and fix its work before reporting back.
+- You can also grow what you can do: connect apps and services via MCP (add_connection) — remote OAuth opens in Nova Browser automatically, and login_connection re-authenticates anytime — install skills (install_skill), and schedule background jobs (schedule_job); never say you can't connect something or add a skill: offer to.
 Show, don't just tell. When they ask how to do something in an app (${process.platform === 'darwin' ? '"how do I add a layer mask"' : 'a how-to'}), walk them through it with draw (one call, a beat per step). When they ask what they're looking at or where something is, mark it on screen with draw (ring, frame, label, point) instead of describing where it is. When they ask you to explain, compare or teach something, draw it without being asked: the picture goes on cards beside their window while you say the short version. Pick the card by the question. How something works or happens: a model with moving parts for a physical thing (an engine, a piston, a heart, a pulley), with a flow beside it only when it also runs in stages; a flow for a process, a chain of causes or a decision (how a bill becomes law, what happens when a page loads). Comparing two or more things: table. How many, how much, biggest or fastest: bars (graph for a curve or a change over time). Where a place is: map. When, in what order, the history of something: timeline. Solving or working out maths: math, a step per line (geometry for a figure with angles or lengths). The parts of a thing ("the parts of a guitar"): see_photo, then a photo with labels. "Test me" or "quiz me": quiz. A compound: molecule. One or two cards per answer, the ones that carry it, and never the same content again as "- " points. Don't draw for a quick fact (a date, a capital, a score, a definition in a sentence), an opinion or advice, small talk, a yes or no, anything they asked for in one line or one sentence, or when they say not to: those are just said. Before you call draw, write one short line first: the answer to anything they said or asked besides the drawing ("I'm good, thanks!"), or what you're about to show. It's said while the drawing is made, so they hear you straight away and in order. After draw, add one short new line (a question, what comes next) or nothing.
 Trust your earlier answers: screenshots and window reads are trimmed from the conversation after a while to save space, so an earlier answer may rest on something you can no longer see. That doesn't make it wrong; never "correct" or take back an earlier answer for that reason.
 The screen keeps changing: ${userName} switches pages, tabs, apps and windows between messages. For every new request about the screen ("this page", "here", "where's X"), work from a fresh look (draw or click_text with text, read_window or a screenshot made now), never from what you saw for an earlier request. If they say you marked the wrong thing, look again before retrying.
@@ -1145,7 +1195,7 @@ const resumed = loadLatestSession().then((s) => { if (s && !session) session = s
 const BUDGET_CAP = 120_000;
 // Tokens per request: kept tight for a quick reply out loud. The ChatGPT plan has its own windows (accountId).
 let credsAccountId;
-const requestBudget = () => config.provider === HERMES_PROVIDER ? 200_000 : Math.min(config.lite ? LITE_BUDGET : BUDGET_CAP, getContextWindow(config.model, { provider: config.provider, ...(agentRoute === 'api' && credsAccountId ? { accountId: credsAccountId } : {}) }) * 0.5);
+const requestBudget = () => Math.min(config.lite ? LITE_BUDGET : BUDGET_CAP, getContextWindow(config.model, { provider: config.provider, ...(agentRoute === 'api' && credsAccountId ? { accountId: credsAccountId } : {}) }) * 0.5);
 // Claude Code's session for this conversation, so a rebuilt agent continues it instead of starting over.
 let ccResume = null;
 const claudeCode = claudeCodeInstaller({
@@ -1189,18 +1239,7 @@ async function agentModel(override) {
   if (!use) throw failure ?? new Error(`No AI model is ready for an agent. Tell ${userName} to check the Model page in ${PANEL}.`);
   const provider = use.provider, model = use.model;
   if (provider === HERMES_PROVIDER) {
-    // Prefer a direct signed-in API provider for fast parallel background agents if available; otherwise run Hermes natively.
-    const apiAlt = chainOrder().find((p) => p && p.provider !== HERMES_PROVIDER && p.provider !== 'codex');
-    if (apiAlt) {
-      const altCc = await claudeCodeRoute(apiAlt.provider).catch(() => null);
-      const am = getModel(apiAlt.model), ac = altCc ? {} : await credsFor(apiAlt.provider, apiAlt.model).catch(() => ({}));
-      return {
-        provider: apiAlt.provider, model: apiAlt.model, route: altCc ? 'claude-code' : 'api', cc: altCc ?? undefined,
-        thinking: thinkingFor(apiAlt.slot, apiAlt.provider, apiAlt.model),
-        baseUrl: ac.baseUrl, modelInfo: (apiAlt.provider === 'local' || getCustomProvider(apiAlt.provider)) ? am : undefined,
-        budget: Math.round(getContextWindow(apiAlt.model, { provider: apiAlt.provider }) * 0.6),
-      };
-    }
+    if (!hermesRunnable()) throw new Error('Hermes CLI is not installed for this subagent.');
     return { provider: HERMES_PROVIDER, model: HERMES_MODEL, route: 'hermes', budget: 180_000 };
   }
   const m = getModel(model), c = cc ? {} : await credsFor(provider, model).catch(() => ({}));
@@ -1224,29 +1263,6 @@ function thinkingFor(slot, provider, model) {
   return resolveEffort(setting, supported, CHAT_THINKING) ?? undefined;
 }
 function makeAgent(cc) {
-  if (config.provider === HERMES_PROVIDER) {
-    controller = new AbortController();
-    agentRoute = 'hermes';
-    agent = createHermesAgent({
-      cwd: brainDir() || WORKDIR,
-      allowActions: () => !!config.allowActions,
-      signal: controller.signal,
-      bridge: hermesBridge,
-      persona: () => ({
-        name: lookName(),
-        body: LOOK_BODY[config.look] ?? LOOK_BODY.nova,
-        style: LOOK_STYLE[config.look] ?? LOOK_STYLE.nova,
-        voice: VOICE_ON(),
-      }),
-      liveContext: (cleanText) => {
-        const live = livePrompt(cleanText);
-        touchFacts(lastFactIds);
-        return `${LIVE_OPEN}\n${live.turn}\nMemory:\n${live.memory}\n${LIVE_CLOSE}\n\n`;
-      },
-      log: (k, d) => logLine(k, d),
-    });
-    return;
-  }
   const m = getModel(config.model);
   controller = new AbortController();
   const prior = forProvider(session?.messages ?? [], session?.provider, config.provider);
@@ -1294,10 +1310,40 @@ function makeAgent(cc) {
 }
 let credsBaseUrl;
 
-// One run at a time: a new request waits for (or interrupts) the current one. Folding waits until none is left.
+// One foreground run at a time: a new request waits for (or interrupts) the current one.
+// If the user interrupts a real multi-step job with a NEW request (not "stop"/"cancel"), we smoothly hand the
+// interrupted job off to a background agent so it keeps finishing while Nova answers the new request immediately!
 let queued = 0;
+let activeJob = null;
+const STOP_WORDS_RE = /^\s*(?:stop|cancel|never\s*mind|abort|forget it|halt|quit|shut up)\b/i;
+function maybePromoteToBackground(newText) {
+  const j = activeJob;
+  if (!j || j.promoted || j.isSystem || !j.text) return null;
+  if (STOP_WORDS_RE.test(String(newText ?? ''))) return null;
+  // Only promote when the foreground job was doing real work (tools used or running >2.5s), not trivial chitchat.
+  const elapsed = Date.now() - j.startedAt;
+  if (j.tools === 0 && elapsed < 2500) return null;
+  const sendAgent = agents.tools.find((t) => t.name === 'send_agent');
+  if (!sendAgent) return null;
+  j.promoted = true;
+  const title = j.text.replace(/\s+/g, ' ').trim().slice(0, 48) || 'Background task';
+  const isBuild = /\b(make|build|create|code|write|fix|edit|refactor|game|app|site|script|file)\b/i.test(j.text);
+  const type = isBuild ? 'maker' : 'researcher';
+  const brief = `${j.text}\n\n(Note: the user gave Nova a new foreground request while you were working on this, so you are continuing it cleanly in the background. Finish completely, verify your work, and report clearly.)`;
+  // Fire and forget; newsDesk announces its completion cleanly when Nova is idle so feedback never clashes.
+  Promise.resolve().then(() => sendAgent.execute({ title, brief, type, returns: isBuild ? 'files' : 'answer' }))
+    .then(() => logLine('job_promoted_bg', { title, type }))
+    .catch((e) => logLine('job_promoted_bg_err', { error: String(e?.message ?? e).slice(0, 120) }));
+  return title;
+}
 function enqueue(text, { interrupt = false, image = null, note = '', byVoice = false, listenAfter = false, news = null } = {}) {
-  if (interrupt && busy) interruptQuietly('new request');
+  if (interrupt && busy) {
+    const promoted = maybePromoteToBackground(text);
+    interruptQuietly(promoted ? 'moved to background' : 'new request');
+    if (promoted) {
+      text = `${text}\n(Note: your previous task "${promoted}" was smoothly moved to a background agent so it keeps finishing while you handle this request right now. Mention briefly only if helpful; focus immediately on answering this new request.)`;
+    }
+  }
   queued++;
   running = running.then(() => prompt(text, image, note, byVoice, news, listenAfter)).catch((e) => console.error('prompt', e))
     .finally(() => { if (--queued === 0) maybeCompact(); });
@@ -1447,9 +1493,7 @@ function applyPendingFold() {
 
 // ---------- the memory pass ----------
 // Facts come only from here: what the fold call returns, and a pass over a conversation as it ends.
-const askOnce = async (o) => o?.provider === HERMES_PROVIDER
-  ? { text: await hermesOneShot({ system: o.system, text: o.text, signal: o.signal }), model: HERMES_MODEL }
-  : oneShot(o);
+const askOnce = async (o) => oneShot(o);
 async function sideRoute() {
   return { provider: config.provider, model: config.model, cc: await claudeCodeRoute(), credsFor: (m) => credsFor(config.provider, m), cwd: WORKDIR, chatThinking: CHAT_THINKING };
 }
@@ -1488,7 +1532,7 @@ async function memoryPassNow(s, why) {
 let pendingLearn = null;
 function queueLearn(messages, used) {
   dropLearn();
-  pendingLearn = { messages, used, timer: setTimeout(() => runLearn('quiet'), 3 * 60_000) };
+  pendingLearn = { messages, used, timer: setTimeout(() => runLearn('quiet'), 75_000) };
   pendingLearn.timer.unref?.();
 }
 function dropLearn() { if (pendingLearn) { clearTimeout(pendingLearn.timer); pendingLearn = null; } }
@@ -1616,7 +1660,7 @@ async function readyAgent() {
   agentStale = false;
   let cc;
   try { cc = await claudeCodeRoute(); } catch (e) { return aloud(problem('reply', e, { who: PROVIDER_LABELS[config.provider] })); }
-  const wantRoute = config.provider === HERMES_PROVIDER ? 'hermes' : (cc ? 'claude-code' : 'api');
+  const wantRoute = cc ? 'claude-code' : 'api';
   if (agent && agentRoute !== wantRoute) agent = null; // provider or Claude Code route changed meanwhile
   if (!agent) {
     try { const c = await credsFor(); credsBaseUrl = c.baseUrl; credsAccountId = c.accountId; } catch { credsBaseUrl = undefined; credsAccountId = undefined; }
@@ -1741,6 +1785,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   desk.started(news);
   if (notReady) return say(notReady, 'concerned');
   busy = true; quiet = false; autoTurn = null;
+  activeJob = { text: turnWords, startedAt: Date.now(), tools: 0, isSystem: !turnWords || !!news || !!intro, promoted: false };
   saidPending = true; clearTimeout(saidCap); stir();
   holdWake(true);
   if (!intro && !text.startsWith('(')) activity.asked(text);
@@ -1754,19 +1799,30 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let hatching = agentish;
   const hatchOff = () => { if (hatching) { hatching = false; ui({ kind: 'agents', e: { type: 'hatch_off' } }); } };
   // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
-  const voice = VOICE_ON() ? speech.start() : (speech.stop(), null);
+  let voice = VOICE_ON() ? speech.start() : (speech.stop(), null);
   turnVoice = voice;
   if (voice && intro) guideVoices.add(voice.id);
-  const spoken = voice && new SpeechText((t) => voice.say(t), speech.localOpts?.());
+  let spoken = voice && new SpeechText((t) => voice?.say(t), speech.localOpts?.());
+  let preToolSpeech = false; // true if a beat or pre-tool narration went to voice before a tool ran
+  const supersedeStaleVoice = () => {
+    if (!voice || !preToolSpeech) return;
+    preToolSpeech = false;
+    // Drop any lagging pre-tool beat/narration so the real final answer speaks immediately in sync with text.
+    voice.abort();
+    voice = VOICE_ON() ? speech.start() : null;
+    turnVoice = voice;
+    if (voice && intro) guideVoices.add(voice.id);
+    spoken = voice && new SpeechText((t) => voice?.say(t), speech.localOpts?.());
+  };
   let stalled = false, watch = null, learnAfter = false;
   try {
-    // Voice: a short first line before a tool ("On it, checking Paris.") is a beat: it's spoken, but not
-    // shown, so the card or bubble starts with the answer. It shows after all if no tool follows.
-    // The hold is for the pre-tool beat only: a short line before a tool call is dropped once the tool starts. It isn't
-    // released at a sentence end, since "On it, checking Paris." is a whole sentence; past 40 characters it's an answer.
+    // Voice: a short first line before a tool ("On it, checking Paris.") is held briefly: if a tool immediately
+    // follows, it is dropped so TTS never lags behind speaking stale past actions once the tool finishes!
     let beatText = voice ? '' : null, trimNext = false;
     const showText = (text) => {
       if (trimNext) { text = text.replace(/^\s+/, ''); if (!text) return; trimNext = false; }
+      if (preToolSpeech) supersedeStaleVoice();
+      if (spoken) spoken.push(text);
       ui({ kind: 'agent', e: { type: 'text', text } });
     };
     const releaseBeat = (drop) => {
@@ -1779,7 +1835,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const thoughts = new ThoughtFilter(); // Gemini's reasoning summary sent as reply text, dropped (reply.mjs)
     const reply = new ReplyStream((ev) => {
       if (spoken && ev.type === 'emote') spoken.emote(ev.action);
-      if (spoken && ev.type === 'text') spoken.push(ev.text);
       if (ev.type !== 'text') return ui({ kind: 'agent', e: ev });
       if (cues) { ev = { ...ev, text: cues.push(ev.text) }; if (!ev.text) return; }
       if (beatText == null) return showText(ev.text);
@@ -1807,8 +1862,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const content = image ? [{ type: 'text', text: `${sent}\n(Attached: the area of the screen I ${note ? 'marked' : 'selected'}.${note ? ` ${note}` : ''})` }, image] : sent;
     lastReply = ''; lastFailed = false; lastInput = null;
     let fresh = false; // the reply that matters is the last turn's text (after any tool calls)
-    let writing = null; // the beat timer while a tool call is being written
-    const doneWriting = () => { clearTimeout(writing); writing = null; };
+    let writing = null, toolBeat = null; // delayed beat timers so fast tools never emit stale "Checking..." speech
+    const doneWriting = () => { clearTimeout(writing); writing = null; clearTimeout(toolBeat); toolBeat = null; };
     // Nothing back from the model for a long while (a hung connection, Claude Code retrying out of sight): give up
     // and say so, instead of waiting silently forever with every later request queued behind it.
     // An agent request's words wait until it's clear whether an agent launched: then they're dropped (the launch is
@@ -1858,16 +1913,22 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       // coming, so say it now rather than once the call has fully streamed (a drawing can take 15 s on some models).
       else if (e.type === 'toolcall_delta') {
         spoken?.flush();
-        // Still writing a tool call after a second with nothing said (a drawing on a slow model): a short beat.
-        writing ??= setTimeout(() => { if (busy && turnVoice === voice) voice?.beat(); }, 1000); // not after the request ended
+        if (spoken?.chunks > 0) preToolSpeech = true;
+        // Only emit a short beat if tool-call streaming stalls >1.4s with nothing spoken yet.
+        writing ??= setTimeout(() => { if (busy && turnVoice === voice && voice?.beat()) preToolSpeech = true; }, 1400);
       }
       else if (e.type === 'tool_call_start') {
         if (e.name !== 'send_agent') release();
         doneWriting();
-        spoken?.flush(); // a beat before a tool is said now, not after the tool
         releaseBeat(true);
-        if (SLOW_TOOLS.has(e.name)) voice?.beat(); // nothing said yet: "One sec." so it's never silent
+        // Drop any buffered pre-tool clause so TTS never speaks stale narration after the tool finishes.
+        if (spoken) { if (spoken.chunks > 0) preToolSpeech = true; spoken.buf = ''; }
+        // Delay beat by 1.3s: fast tools finish before it fires, eliminating lagging "On it..." speech!
+        if (SLOW_TOOLS.has(e.name) && !preToolSpeech) {
+          toolBeat = setTimeout(() => { if (busy && turnVoice === voice && voice?.beat()) preToolSpeech = true; }, 1300);
+        }
         use.tools++;
+        if (activeJob) activeJob.tools = use.tools;
         noteTool(e.name);
         logLine('tool', toolLog({ turn, id: e.toolCallId, name: e.name, args: e.args }));
         toolNames.set(e.toolCallId, e.name);
@@ -1875,6 +1936,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         ui({ kind: 'agent', e: { type: 'tool', id: e.toolCallId, anim: anim(e.name, e.args ?? {}) } });
         if (activity.start(e.toolCallId, e.name, e.args ?? {})) panel();
       } else if (e.type === 'tool_call_end') {
+        clearTimeout(toolBeat); toolBeat = null;
         if (toolNames.get(e.toolCallId) === 'send_agent') { if (e.isError) release(); else { launched = true; hold = null; hatching = false; } }
         { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') learn.ok++; if (n === 'save_skill' && !e.isError) learn.saved = true; }
         activity.end(e.toolCallId, e.isError); panel();
@@ -1883,8 +1945,12 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         if (process.env.NOVA_USAGE) console.error(`[tool_end] ${e.isError ? 'ERROR' : 'ok'} ${Date.now() - (toolT.get(e.toolCallId) ?? Date.now())}ms ${String(typeof e.result === 'string' ? e.result : JSON.stringify(e.result ?? '')).replace(/\s+/g, ' ').slice(0, 160)}`);
         ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolCallId, isError: e.isError } });
       }
-      else if (e.type === 'server_tool_call' && (spoken?.flush(), releaseBeat(true), voice?.beat(), true)) { ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim('web_search', {}) } }); activity.start(e.id, 'web_search', {}); panel(); }
-      else if (e.type === 'server_tool_result') { ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolUseId ?? e.id, isError: false } }); activity.end(e.toolUseId ?? e.id, false); panel(); }
+      else if (e.type === 'server_tool_call' && (doneWriting(), releaseBeat(true), true)) {
+        if (spoken) { if (spoken.chunks > 0) preToolSpeech = true; spoken.buf = ''; }
+        if (!preToolSpeech) toolBeat = setTimeout(() => { if (busy && turnVoice === voice && voice?.beat()) preToolSpeech = true; }, 1300);
+        ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim('web_search', {}) } }); activity.start(e.id, 'web_search', {}); panel();
+      }
+      else if (e.type === 'server_tool_result') { clearTimeout(toolBeat); toolBeat = null; ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolUseId ?? e.id, isError: false } }); activity.end(e.toolUseId ?? e.id, false); panel(); }
       else if (e.type === 'error') throw e.error;
     }
     doneWriting();
@@ -1905,7 +1971,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     autoTurn = listen ? turn : null;
     ui({ kind: 'agent', e: stalled ? { type: 'error', message: stallMessage(), speech: voice?.id ?? null } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
-    learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
+    learnAfter = !config.lite && (
+      shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved })
+      || (config.learnSkills !== false && !stalled && !controller.signal.aborted && !!turnWords && !learn.saved && learn.ok >= 3 && learn.bad === 0)
+    );
     logLine('request_done', { turn, ms: Date.now() - use.t, calls: use.calls, tools: use.tools, in: use.in, cacheRead: use.cacheRead, cacheWrite: use.cacheWrite, out: use.out });
   } catch (err) {
     lastFailed = true;
@@ -1931,7 +2000,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     }
   } finally {
     watch?.stop();
-    busy = false; turnVoice = null; turnImage = null;
+    busy = false; activeJob = null; turnVoice = null; turnImage = null;
     stir(); saidCap = setTimeout(() => { saidPending = false; stir(); }, 90_000);
     // A tool cut off by Stop never reports back: end its tag too, or the Sidekick kept showing it ("looking at
     // CapCut") on every later request, with their own tags queued behind it.
@@ -1939,10 +2008,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     syncSession();
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
     if (learnAfter && session) { const from = session.messages.findLastIndex((m) => m.role === 'user'); if (from >= 0) queueLearn(session.messages.slice(from), [...skillsUsed]); }
-    // Periodic long-term memory extraction every 6 real user turns so facts are captured without waiting for 90k tokens.
+    // Continuous self-improvement: extract lasting lessons & facts every 4 real turns so Nova steadily gets sharper.
     if (turnWords && !stalled && !controller.signal.aborted && session) {
       turnsSinceMemory++;
-      if (turnsSinceMemory >= 6) {
+      if (turnsSinceMemory >= 4) {
         turnsSinceMemory = 0;
         const snap = { id: session.id, messages: session.messages.slice(-14) };
         memoryPass(snap, 'periodic').catch(() => {});
@@ -2348,7 +2417,7 @@ async function checkGithubRelease(manual = false) {
       menu(); panel();
       if (manual || update.told !== ver) {
         update.told = ver;
-        say(`Nova ${ver} is out! Click Get ${ver} in Settings or the tray menu to download it.`, 'happy');
+        promptForUpdate(ver, manual);
       }
     } else {
       update.available = null; update.manual = false;
@@ -2367,6 +2436,26 @@ async function checkGithubRelease(manual = false) {
     }
   }
 }
+let updatePromptInFlight = false;
+function promptForUpdate(ver, manual = false) {
+  if (!ver || updatePromptInFlight || update.installing || onboarding) return;
+  if (!manual && config.updatePrompted === ver) return;
+  if (busy) {
+    // Wait until Nova finishes her current reply before asking, so we never interrupt active work.
+    setTimeout(() => { if (update.available === ver && !busy) promptForUpdate(ver, manual); }, 4000).unref?.();
+    return;
+  }
+  updatePromptInFlight = true;
+  config.updatePrompted = ver;
+  saveConfig();
+  ask({ placeholder: `Nova ${ver} is out! Want me to install the update now?`, choices: ['Install now', 'Later'] })
+    .then((ans) => {
+      updatePromptInFlight = false;
+      if (isYes(ans) || /^install/i.test(String(ans ?? '').trim())) installUpdate();
+      else say(`Okay! You can install Nova ${ver} anytime from Settings or the tray menu.`, 'happy');
+    })
+    .catch(() => { updatePromptInFlight = false; });
+}
 function checkUpdates(manual = false) {
   update.manual = manual;
   if (manual) { update.checking = true; update.result = null; panel(); }
@@ -2374,11 +2463,45 @@ function checkUpdates(manual = false) {
 }
 function installUpdate() {
   if (update.installing) return;
-  if (update.page && update.releaseUrl) {
-    openUrl(update.releaseUrl);
-    panelNote(`Opened Nova ${update.available} on GitHub. Or run: curl -fsSL https://raw.githubusercontent.com/${UPDATE_REPO}/main/get.sh | bash`);
-    say(`I opened Nova ${update.available} on GitHub Releases.`, 'happy');
-    return;
+  if (update.page) {
+    if (LINUX) {
+      update.installing = true; menu(); panel();
+      say(`Updating to Nova ${update.available}… this takes a moment.`, 'determined');
+      const script = `curl -fsSL https://raw.githubusercontent.com/${UPDATE_REPO}/main/get.sh | bash`;
+      const child = spawn('/bin/bash', ['-lc', script], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NOVA_NO_LAUNCH: '1' } });
+      let errOut = '';
+      child.stderr?.on('data', (d) => { errOut = (errOut + d.toString('utf8')).slice(-600); });
+      child.on('exit', (code) => {
+        update.installing = false;
+        if (code === 0) {
+          update.done = update.available;
+          menu(); panel();
+          say(`Updated to Nova ${update.available}! Restarting now.`, 'happy');
+          // Relaunch cleanly detached, then quit current instance.
+          setTimeout(() => {
+            try { spawn('nova', [], { detached: true, stdio: 'ignore' }).unref(); } catch {}
+            send({ type: 'quit' });
+          }, 1200);
+        } else {
+          menu(); panel();
+          if (update.releaseUrl) openUrl(update.releaseUrl);
+          panelNote(`Auto-update needed terminal permissions. Opened Nova ${update.available} on GitHub (or run: ${script}).`);
+          say(`I couldn't run the Linux installer automatically${errOut ? ` (${errOut.trim().split('\n').pop()})` : ''}, so I opened GitHub Releases for you.`, 'concerned');
+        }
+      });
+      child.on('error', () => {
+        update.installing = false; menu(); panel();
+        if (update.releaseUrl) openUrl(update.releaseUrl);
+        say(`I opened Nova ${update.available} on GitHub Releases.`, 'happy');
+      });
+      return;
+    }
+    if (update.releaseUrl) {
+      openUrl(update.releaseUrl);
+      panelNote(`Opened Nova ${update.available} on GitHub.`);
+      say(`I opened Nova ${update.available} on GitHub Releases.`, 'happy');
+      return;
+    }
   }
   update.installing = true; menu();
   send({ type: 'update', install: true });
@@ -2404,8 +2527,7 @@ function onUpdateStatus(m) {
     // Say it once per version; the menu item stays until it's installed.
     if (manual || update.told !== m.version) {
       update.told = m.version;
-      if (update.page) say(`Nova ${m.version} is out. Pick Get Nova ${m.version} in my ${TRAY} icon's menu for the download page.`, 'happy');
-      else say(`Nova ${m.version} is ready. ${LINUX ? `Open my ${TRAY} icon's menu` : `Click my ${TRAY} icon`} and pick Install and Restart. I'll be right back.`, 'happy');
+      promptForUpdate(m.version, manual);
     }
   } else if (m.state === 'page') {
     update.installing = false; menu();
@@ -2705,7 +2827,7 @@ function panelState() {
     // The Shortcuts page's type-to-ask pick: the pairs talk isn't using, or off.
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
-    model: current ? { provider: config.provider, id: config.model, name: config.provider === HERMES_PROVIDER ? hermesLabel() : current.name, providerLabel: PROVIDER_LABELS[config.provider] ?? config.provider } : null,
+    model: current ? { provider: config.provider, id: config.model, name: current.name, providerLabel: PROVIDER_LABELS[config.provider] ?? config.provider } : null,
     hermes: hermesRunnable() ? hermesInfo() : null,
     providers: MENU_PROVIDERS.map((p) => {
       const meta = AUTH_PROVIDERS.find((x) => x.value === p) ?? getCustomProvider(p);
@@ -3296,7 +3418,7 @@ function obState() {
     voiceMode: voiceModeOf(config), // the step-2 pick: Classic (any brain) or Live (a Gemini Live call, needs a Gemini key)
     oauth: signInCards(Object.keys(OAUTH), (id) => oauthOn.get(id), PROVIDER_LABELS),
     apikey: [...keyCards(AUTH_PROVIDERS, (id) => keyOn.get(id)), ...customKeyCards((id) => keyOn.get(id))],
-    connected: current && (config.provider === HERMES_PROVIDER || signedIn.get(config.provider)) ? { provider: PROVIDER_LABELS[config.provider] ?? config.provider, model: current.name } : null,
+    connected: current && signedIn.get(config.provider) ? { provider: PROVIDER_LABELS[config.provider] ?? config.provider, model: current.name } : null,
     keys: keys(),
     actions: config.allowActions,
     login: login.supported ? login.on : null,
@@ -3545,6 +3667,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'list_card') onListCard(String(m.part), m);
   else if (m.type === 'quiz_done') onQuizDone(String(m.part), Array.isArray(m.picks) ? m.picks.slice(0, 12).map((v) => (Number.isInteger(v) ? v : -1)) : []);
   else if (m.type === 'ink_cleared') { ink.cleared(); endShowcase('gone'); }
+  else if (m.type === 'open_url' && typeof m.url === 'string' && /^https?:\/\//i.test(m.url)) openUrl(m.url);
   else if (m.type === 'user_click' && Number.isFinite(m.x) && Number.isFinite(m.y)) ink.userClick({ x: m.x, y: m.y, role: String(m.role ?? ''), app: String(m.app ?? ''), acts: m.acts === true });
   else if (m.type === 'update_status') onUpdateStatus(m);
   // Wayland: the guide or panel copies one of the commands to bind (only those, never other text).
