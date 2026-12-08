@@ -43,6 +43,79 @@ export function pickFreeDisplay(start = 99, end = 60) {
   return `:99`;
 }
 
+// Pure Python3 + ctypes libX11 XGetImage -> PNG capture (zero scrot/ffmpeg/imagemagick dependency!).
+const X11_CAPTURE_PY = `
+import ctypes, os, struct, sys, zlib
+
+display_name = os.environ.get("DISPLAY", ":99").encode()
+out_path = sys.argv[1]
+w = int(sys.argv[2])
+h = int(sys.argv[3])
+
+x11 = ctypes.CDLL("libX11.so.6")
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+x11.XDefaultRootWindow.restype = ctypes.c_ulong
+x11.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_int]
+x11.XGetImage.restype = ctypes.c_void_p
+x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+
+class XImage(ctypes.Structure):
+    _fields_ = [
+        ("width", ctypes.c_int), ("height", ctypes.c_int),
+        ("xoffset", ctypes.c_int), ("format", ctypes.c_int),
+        ("data", ctypes.c_void_p), ("byte_order", ctypes.c_int),
+        ("bitmap_unit", ctypes.c_int), ("bitmap_bit_order", ctypes.c_int),
+        ("bitmap_pad", ctypes.c_int), ("depth", ctypes.c_int),
+        ("bytes_per_line", ctypes.c_int), ("bits_per_pixel", ctypes.c_int),
+        ("red_mask", ctypes.c_ulong), ("green_mask", ctypes.c_ulong), ("blue_mask", ctypes.c_ulong),
+    ]
+
+dpy = x11.XOpenDisplay(display_name)
+if not dpy:
+    sys.exit(2)
+try:
+    root = x11.XDefaultRootWindow(dpy)
+    # ZPixmap = 2, AllPlanes = 0xFFFFFFFF
+    img_ptr = x11.XGetImage(dpy, root, 0, 0, w, h, 0xFFFFFFFF, 2)
+    if not img_ptr:
+        sys.exit(3)
+    img = ctypes.cast(img_ptr, ctypes.POINTER(XImage)).contents
+    bpl = img.bytes_per_line
+    bpp = img.bits_per_pixel // 8
+    raw = ctypes.string_at(img.data, bpl * h)
+    rows = bytearray()
+    for y in range(h):
+        rows.append(0)
+        off = y * bpl
+        if bpp == 4:
+            # BGRA/BGRX -> RGB
+            row = raw[off:off + w * 4]
+            rgb = bytearray(w * 3)
+            rgb[0::3] = row[2::4]
+            rgb[1::3] = row[1::4]
+            rgb[2::3] = row[0::4]
+            rows.extend(rgb)
+        else:
+            row = raw[off:off + w * 3]
+            rgb = bytearray(w * 3)
+            rgb[0::3] = row[2::3]
+            rgb[1::3] = row[1::3]
+            rgb[2::3] = row[0::3]
+            rows.extend(rgb)
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows), 3)) + chunk(b"IEND", b"")
+    with open(out_path, "wb") as f:
+        f.write(png)
+finally:
+    x11.XCloseDisplay(dpy)
+`;
+
 // Pure Python3 + ctypes libX11/libXtst helper (zero xdotool dependency!) scoped strictly to DISPLAY=:N.
 const X11_INPUT_PY = `
 import ctypes, json, os, sys, time
@@ -268,7 +341,14 @@ export function createVirtualDesktop({
           if (r.status === 0 && fs.existsSync(tmp) && fs.statSync(tmp).size > 200) ok = true;
         }
       }
-      if (!ok) throw new Error('Could not capture Nova Virtual Desktop (install scrot, ffmpeg, or imagemagick).');
+      if (!ok) {
+        const py = which('python3');
+        if (py) {
+          const r = spawnSync(py, ['-c', X11_CAPTURE_PY, tmp, String(dims.width), String(dims.height)], { env, timeout: 8000 });
+          if (r.status === 0 && fs.existsSync(tmp) && fs.statSync(tmp).size > 200) ok = true;
+        }
+      }
+      if (!ok) throw new Error('Could not capture Nova Virtual Desktop (install scrot, ffmpeg, imagemagick, or python3 with libX11).');
       const data = fs.readFileSync(tmp).toString('base64');
       return {
         display,
