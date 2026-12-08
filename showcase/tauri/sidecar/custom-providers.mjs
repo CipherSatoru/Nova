@@ -26,7 +26,7 @@ export const CUSTOM_PROVIDERS = [
       { id: 'x-ai/grok-4', name: 'Grok 4', supportsImages: true },
       { id: 'x-ai/grok-code-fast-1', name: 'Grok Code Fast', supportsImages: false },
       { id: 'deepseek/deepseek-v3.2', name: 'DeepSeek V3.2', supportsImages: false },
-      { id: 'moonshotai/kimi-k2.5', name: 'Kimi K2.5', supportsImages: false },
+      { id: 'moonshotai/kimi-k2.5', name: 'Kimi K2.5 (Vision)', supportsImages: true },
       { id: 'minimax/minimax-m2.7', name: 'MiniMax M2.7', supportsImages: false },
       { id: 'qwen/qwen3-max', name: 'Qwen3 Max', supportsImages: false },
     ],
@@ -55,6 +55,15 @@ export const CUSTOM_PROVIDERS = [
     apiKeyLabel: 'NVIDIA',
     apiKeyBaseUrl: 'https://integrate.api.nvidia.com/v1',
     models: [
+      // Vision & Multimodal NVIDIA NIM models (ideal for Browser Subagent & visual reasoning)
+      { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'Nemotron 3.5 Super VL 120B (Vision)', supportsImages: true },
+      { id: 'meta/llama-4-maverick-17b-128e-instruct', name: 'Llama 4 Maverick 17B (Vision)', supportsImages: true },
+      { id: 'meta/llama-4-scout-17b-16e-instruct', name: 'Llama 4 Scout 17B (Vision)', supportsImages: true },
+      { id: 'meta/llama-3.2-90b-vision-instruct', name: 'Llama 3.2 90B Vision', supportsImages: true },
+      { id: 'meta/llama-3.2-11b-vision-instruct', name: 'Llama 3.2 11B Vision', supportsImages: true },
+      { id: 'moonshotai/kimi-k2.5', name: 'Kimi K2.5 (Vision)', supportsImages: true },
+      { id: 'nvidia/cosmos-reason1-7b', name: 'Cosmos Reason1 7B (Vision)', supportsImages: true },
+      // Text & Reasoning NVIDIA NIM models
       { id: 'nvidia/llama-3.3-nemotron-super-49b-v1.5', name: 'Llama 3.3 Nemotron Super 49B v1.5', supportsImages: false },
       { id: 'nvidia/llama-3.1-nemotron-ultra-253b-v1', name: 'Llama 3.1 Nemotron Ultra 253B', supportsImages: false },
       { id: 'nvidia/llama-3.1-nemotron-70b-instruct', name: 'Llama 3.1 Nemotron 70B', supportsImages: false },
@@ -111,6 +120,17 @@ export const seesImagesCustom = (provider, id) => {
   return m ? !!m.supportsImages : true;
 };
 
+export const VISION_ID_RE = /(?:vision|[-_]vl\b|vl[-_]|vlm|llama-4|cosmos-reason|kimi-k2\.5|pixtral|llava|paligemma|phi-3\.5-vision|phi-4-multimodal|internvl|gemma-3|qwen2\.5-vl|qwen3-vl)/i;
+export const NVIDIA_VISION_PREFERRED = [
+  'meta/llama-4-maverick-17b-128e-instruct',
+  'nvidia/nemotron-3.5-super-vl-120b-a12b',
+  'meta/llama-4-scout-17b-16e-instruct',
+  'meta/llama-3.2-90b-vision-instruct',
+  'moonshotai/kimi-k2.5',
+  'meta/llama-3.2-11b-vision-instruct',
+  'nvidia/cosmos-reason1-7b',
+];
+
 const THINKING_RE = /(claude|opus|sonnet|gpt-5|o1|o3|o4|gemini-2\.5|gemini-3|deepseek-r1|deepseek-reasoner|qwq|qwen3|nemotron|kimi-k2|thinking|reasoning)/i;
 const BIG_OUT_RE = /(claude|opus|sonnet|gpt-5|gpt-4\.1|gemini-2\.5|gemini-3|deepseek|qwen|nemotron|kimi)/i;
 const toRuntimeModel = (provider, m) => ({
@@ -144,7 +164,7 @@ async function fetchDynamicModels(provider, apiKey, fetchImpl = fetch) {
     const models = list.map((m) => ({
       id: m.id,
       name: (typeof m.name === 'string' && m.name.trim()) ? m.name.trim() : m.id.split('/').pop() || m.id,
-      supportsImages: Boolean(m.supports_images ?? m.supportsImages ?? m.architecture?.input_modalities?.includes?.('image')),
+      supportsImages: Boolean(m.supports_images ?? m.supportsImages ?? m.architecture?.input_modalities?.includes?.('image') ?? VISION_ID_RE.test(m.id)),
       ...(Number.isFinite(m.context_length) && m.context_length > 0 ? { contextWindow: m.context_length } : {}),
     }));
     dynamicModelCache.set(provider, { models, fetchedAt: now });

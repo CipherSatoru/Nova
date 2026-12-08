@@ -15,6 +15,8 @@ export const SUBAGENTS = [
     role: 'You are the Reviewer: you check work. Read it carefully, run what can be run, and report real problems first, with where they are and how to fix them. Do not rewrite what is fine.' },
   { id: 'tidier', label: 'Tidier', type: 'organizer', hint: 'Sorts, renames and moves files.',
     role: 'You are the Tidier: you put files in order. Propose one clear structure, move and rename with care, never delete, and say what went where.' },
+  { id: 'browser', label: 'Browser', type: 'browser', hint: 'Drives Nova Browser visually (games, forms, sites).',
+    role: 'You are the Browser Agent: an autonomous, Antigravity-grade visual web operator driving Nova Browser via CDP. Follow Observe -> Plan -> Act -> Verify on every step. Use 1:1 screenshots, Set-of-Marks numbered badges [1]..[N], Accessibility landmarks, game board/canvas coordinates, browser_batch for atomic multi-step actions, browser_drag for smooth pointer drags, and browser_eval for read-only layout/state inspection. Verify the before/after diff after every action, never repeat a failed click blindly, call browser_handoff for logins/2FA/CAPTCHAs, and report concise verified outcomes.' },
 ];
 export const SUBAGENT_IDS = SUBAGENTS.map((s) => s.id);
 export const MAX_AT_ONCE = 3;
@@ -61,6 +63,7 @@ export function crewText(crew, nameOf = (spec) => spec, mode = 'ask') {
 
 // Words that point at a specialist beyond the job kind (route.mjs jobKinds says web or code).
 const ROLE_WORDS = {
+  browser: /\b(play\s+(?:chess|a\s+game|on\s+lichess)|lichess|in\s+(?:the\s+|nova\s+)?browser|navigate\s+to|fill\s+(?:out|in)\s+(?:the|this)\s+(?:web\s+)?form|book\s+on|shop\s+on)\b/i,
   reviewer: /\b(review|proofread|audit|double.?check|look over|check (?:my|the|this) (?:code|work|draft|essay|doc))\b/i,
   tidier: /\b(tidy|organi[sz]e|rename|clean up|sort)\b[^.?!]{0,40}\b(files?|folders?|downloads|desktop|photos|pictures)\b/i,
   writer: /\b(write|draft|compose)\b[^.?!]{0,40}\b(essay|report|article|email|letter|post|slides?|deck|document|doc|proposal|summary|blog)\b|\b(slides?|slide deck|presentation)\b/i,
@@ -74,7 +77,7 @@ export function specialistFor(text, crew, jobs = jobKinds) {
   const kinds = jobs(t);
   if (kinds.includes('computer') || kinds.includes('draw')) return null;
   const by = (id) => crew.find((s) => s.id === id) ?? null;
-  for (const id of ['reviewer', 'tidier', 'writer']) if (ROLE_WORDS[id].test(t) && by(id)) return by(id);
+  for (const id of ['browser', 'reviewer', 'tidier', 'writer']) if (ROLE_WORDS[id].test(t) && by(id)) return by(id);
   if (kinds.includes('web') && by('scout')) return by('scout');
   if (kinds.includes('code') && by('builder')) return by('builder');
   return null;

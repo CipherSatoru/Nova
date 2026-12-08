@@ -1,6 +1,16 @@
 {
   "updates": [
     {
+      "version": "0.9.0",
+      "date": "2026-12-08",
+      "items": [
+        { "kind": "new", "title": "Dedicated Browser subagent", "text": "Isolates multi-step web tasks and auto-picks NVIDIA Vision or your chosen model." },
+        { "kind": "improved", "title": "Pinpoint visual browser engine", "text": "1:1 screenshots, Top-Layer modals, game boards, atomic batch steps and read-only eval." },
+        { "kind": "fixed", "title": "Smooth Live browser handoff", "text": "Eliminates Gemini Live double replies and pauses screen frames while browsing." },
+        { "kind": "fixed", "title": "Clean Nova Browser launch", "text": "Fixes system extension errors on startup and installs Nova's real Linux taskbar icon." }
+      ]
+    },
+    {
       "version": "0.8.0",
       "date": "2026-12-08",
       "items": [
@@ -508,13 +518,6 @@
       "items": [
         { "kind": "fixed", "title": "No more reading out code", "text": "After a restart, Roamies sometimes read its own tool calls aloud. Not anymore." },
         { "kind": "fixed", "title": "Web answers in the right spot", "text": "Web answer cards open where the drawn cards go, and don't scroll sideways." }
-      ]
-    },
-    {
-      "version": "0.1.24",
-      "date": "2026-11-08",
-      "items": [
-        { "kind": "fixed", "title": "Drawings clear on new pages", "text": "Drawings stuck around when a page was slow to read. They clear properly now." }
       ]
     }
   ]

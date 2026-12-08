@@ -213,7 +213,8 @@ async function run({ agent: a, model: md, content }) {
     }
   } finally {
     clearInterval(toolPulse);
-    await Promise.all([browser?.close().catch(() => {}), desktop?.close().catch(() => {})]);
+    // Keep Nova Browser open when the dedicated browser subagent finishes so the user can see the live result or continue playing!
+    await Promise.all([a.type === 'browser' ? Promise.resolve() : browser?.close().catch(() => {}), desktop?.close().catch(() => {})]);
   }
   if (result) return end(true);
   end(false, outOfTurns ? `Used all its ${common.maxTurns} turns` : 'Ended without a result');

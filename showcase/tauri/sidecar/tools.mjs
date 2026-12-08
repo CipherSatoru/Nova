@@ -25,7 +25,7 @@ export const SLOW_TOOLS = new Set([
   'web_search', 'web_fetch', 'see_photo', 'show_media', 'take_screenshot', 'read_window', 'act_in_app',
   'run_command', 'search_files', 'find_files', 'list_windows', 'draw', 'write_file', 'edit_file',
   'use_connection', 'connection_tools', 'add_connection', 'login_connection', 'install_skill',
-  'browser_open', 'browser_snapshot', 'browser_click', 'browser_hover', 'browser_select', 'browser_drag', 'browser_type', 'browser_scroll', 'browser_key', 'browser_nav', 'browser_wait', 'browser_tabs', 'browser_handoff',
+  'browser_open', 'browser_handoff',
   'desktop_open', 'desktop_run', 'desktop_screenshot', 'desktop_click', 'desktop_type', 'desktop_act',
 ]);
 
@@ -1177,9 +1177,9 @@ A drawing stays until the user clears it or the window changes; your next drawin
     },
     {
       name: 'browser_snapshot',
-      description: 'Capture a fresh screenshot image and indexed interactive element list of the current page in Nova\'s dedicated browser window (also sees any clicks, logins, or edits the user made).',
-      parameters: z.object({ full_page: z.boolean().optional() }),
-      execute: async ({ full_page: fullPage = false }) => browserReply(await browser.snapshot({ fullPage })),
+      description: 'Capture a fresh 1:1 CSS-pixel screenshot image, pruned Accessibility landmarks, game board/canvas coordinates, and Set-of-Marks indexed interactive element list of the current page in Nova\'s dedicated browser window. Pass grid: true to overlay 100px coordinate ruler ticks.',
+      parameters: z.object({ full_page: z.boolean().optional(), grid: z.boolean().optional() }),
+      execute: async ({ full_page: fullPage = false, grid = false }) => browserReply(await browser.snapshot({ fullPage, grid })),
     },
     {
       name: 'browser_click',
@@ -1311,6 +1311,57 @@ A drawing stays until the user clears it or the window changes; your next drawin
       parameters: z.object({ key: z.string() }),
       executionMode: 'sequential',
       execute: async ({ key }) => browserReply(await browser.pressKey(key)),
+    },
+    {
+      name: 'browser_batch',
+      description: 'Execute a multi-step atomic workflow in Nova Browser in ONE round-trip (e.g., click piece square -> click target square on a chess/game board, fill several form fields and submit, or navigate menus) and return ONE settled 1:1 screenshot with before/after verification.',
+      parameters: z.object({
+        steps: z.array(z.object({
+          do: z.enum(['click', 'drag', 'hover', 'type', 'key', 'scroll', 'wait']),
+          ref: z.string().optional(),
+          text: z.string().optional(),
+          label: z.string().optional(),
+          selector: z.string().optional(),
+          x: z.number().optional(),
+          y: z.number().optional(),
+          from_ref: z.string().optional(),
+          from_x: z.number().optional(),
+          from_y: z.number().optional(),
+          to_ref: z.string().optional(),
+          to_x: z.number().optional(),
+          to_y: z.number().optional(),
+          button: z.enum(['left', 'right', 'middle']).optional(),
+          double: z.boolean().optional(),
+          clear: z.boolean().optional(),
+          press_enter: z.boolean().optional(),
+          key: z.string().optional(),
+          direction: z.enum(['up', 'down', 'left', 'right']).optional(),
+          amount: z.number().int().optional(),
+          ms: z.number().int().optional(),
+        })).min(1).max(20),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ steps }, ctx) => {
+        for (const s of steps) {
+          if (s.do === 'click' && (s.text || s.ref || s.selector)) {
+            const target = await browser.inspectTarget({ ref: s.ref, text: s.text, selector: s.selector }).catch(() => null);
+            const lbl = target?.label || s.text;
+            if (lbl && isRiskyClick(lbl)) {
+              const kind = riskyKind(lbl);
+              const ok = await confirm(`Click "${lbl}" in Nova Browser${kind ? ` (${kind})` : ''}?`, ctx);
+              if (!ok) throw new Error(`${userName} said no, so I stopped before clicking "${lbl}".`);
+            }
+          }
+        }
+        return browserReply(await browser.batch(steps));
+      },
+    },
+    {
+      name: 'browser_eval',
+      description: 'Run a short, safe read-only JavaScript inspection expression inside Nova Browser to inspect exact DOM/layout coordinates, custom web components, tables, or game board state (blocks cookies, storage, clipboard, and network calls).',
+      parameters: z.object({ script: z.string().min(1).max(4000) }),
+      executionMode: 'sequential',
+      execute: async ({ script }) => (await browser.evalReadOnly(script)).text,
     },
     {
       name: 'show_media',

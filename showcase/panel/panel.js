@@ -643,8 +643,12 @@
   const SIZE_TIPS = { default: 'My full size.', medium: 'A little smaller than full size.', small: 'Half my size, so I take less of your screen.', cursor: 'I become a little arrow pointer, like your cursor.' };
   // The runnable models, one optgroup per signed-in provider, values 'provider:modelId'; `current` is the selected one ('' for none).
   const cloudOn = () => state.providers.some((p) => p.on);
-  const modelOptgroups = (current) => state.providers.filter((p) => p.on).map((p) => el('optgroup', { label: p.label },
-    p.models.map((m) => el('option', { value: `${p.id}:${m.id}`, textContent: m.name, selected: `${p.id}:${m.id}` === current }))));
+  const modelOptgroups = (current, { visionTag = false } = {}) => state.providers.filter((p) => p.on).map((p) => el('optgroup', { label: p.label },
+    p.models.map((m) => el('option', {
+      value: `${p.id}:${m.id}`,
+      textContent: visionTag && m.vision && !/\bvision\b|\bvl\b/i.test(m.name) ? `${m.name} [Vision]` : m.name,
+      selected: `${p.id}:${m.id}` === current,
+    }))));
   // The model a 'provider:modelId' names (undefined when it isn't listed), and its display name (the raw id when it isn't).
   const findModel = (v) => {
     const i = v.indexOf(':');
@@ -652,10 +656,10 @@
   };
   const modelName = (v) => findModel(v)?.name ?? v;
   // A model select with a first option `first` (value ''), for the value `current`; onpick gets the select element.
-  const modelSelect = (aria, k, current, first, onpick) => el('span', { className: 'px field select' },
+  const modelSelect = (aria, k, current, first, onpick, opts) => el('span', { className: 'px field select' },
     el('select', { 'aria-label': aria, 'data-k': k, on: { change: (e) => onpick(e.target) } },
       el('option', { value: '', textContent: first, selected: !current }),
-      modelOptgroups(current)));
+      modelOptgroups(current, opts)));
   // Effort: how hard a model thinks before it answers. A model's `levels` are the thinking levels it supports (none: it
   // can't think). The stops are Off, then those levels; the automatic value ('') starts at the app default, 'low'.
   const EFFORT_NAMES = { off: 'Off', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max', ultra: 'Ultra' };
@@ -785,7 +789,7 @@
     : null;
   // A subagent's engine and model in one pick: a signed-in provider's model (API or Claude Code), Codex, or Hermes worker.
   const crewSelect = (c, first, cx) => {
-    const sel = modelSelect(`${c.label} engine and model`, `crew_${c.id}`, c.value, first, (x) => act(`crew_${c.id}:${x.value}`));
+    const sel = modelSelect(`${c.label} engine and model`, `crew_${c.id}`, c.value, first, (x) => act(`crew_${c.id}:${x.value}`), { visionTag: c.id === 'browser' });
     sel.querySelector('select').append(codexOptgroup(cx, c.value));
     const hm = hermesOptgroup(state.hermes, c.value);
     if (hm) sel.querySelector('select').append(hm);
@@ -793,20 +797,31 @@
   };
   function subagentGroup() {
     const sa = state.subagents;
-    if (!sa || (!cloudOn() && !sa.codex?.ok)) return null;
+    if (!sa || (!cloudOn() && !sa.codex?.ok && !state.hermes)) return null;
     const on = !!sa.on, hybridOn = !!(state.hybrid && state.hybrid.on);
+    const crewRow = (c) => {
+      const isBrowser = c.id === 'browser';
+      const firstLabel = isBrowser ? 'Auto (best vision)' : (hybridOn ? 'Follow hybrid' : 'Off');
+      const subText = isBrowser
+        ? (!c.value && c.autoUses ? `${c.hint} Auto: ${modelName(c.autoUses)}.` : c.hint)
+        : (c.via === 'hybrid' ? `${c.hint} Uses ${modelName(c.uses)}.` : c.hint);
+      return el('div', { className: 'slot' },
+        el('div', { className: 'setting' },
+          el('span', { id: `lbl-crew-${c.id}` }, c.label, el('small', { className: 'wrap', textContent: subText })),
+          crewSelect(c, firstLabel, sa.codex)),
+        c.value ? effortRow(`sub_${c.id}`, c.value) : null);
+    };
+    const browserSlot = sa.crew.find((c) => c.id === 'browser');
+    const otherSlots = sa.crew.filter((c) => c.id !== 'browser');
     return el('div', { className: 'group' },
-      el('div', { className: 'ghead' }, el('p', { className: 'wrap', textContent: 'Specialists I hand background work to.' })),
-      toggle('Use subagents', 'Up to three at once. They report back.', on, () => act('subagents'), 'subagents'),
+      el('div', { className: 'ghead' }, el('p', { className: 'wrap', textContent: 'Specialists I hand browser & background work to. Pick any model (including NVIDIA Vision) per agent.' })),
+      browserSlot ? crewRow(browserSlot) : null,
+      toggle('Use background subagents', 'Up to three at once. They report back.', on, () => act('subagents'), 'subagents'),
       on ? el('div', { className: 'setting' },
         el('span', { id: 'lbl-delegate' }, 'Hand off'),
         picks('Hand off', [['ask', 'When I ask'], ['auto', 'On its own too']], sa.delegate ?? 'ask', (x) => act(`delegate_${x}`), 'delegate')) : null,
       on ? el('p', { className: 'why wrap', textContent: sa.delegate === 'auto' ? 'I also hand off long jobs myself.' : 'Only when you ask for an agent.' }) : null,
-      on ? sa.crew.map((c) => el('div', { className: 'slot' },
-        el('div', { className: 'setting' },
-          el('span', { id: `lbl-crew-${c.id}` }, c.label, el('small', { className: 'wrap', textContent: c.via === 'hybrid' ? `${c.hint} Uses ${modelName(c.uses)}.` : c.hint })),
-          crewSelect(c, hybridOn ? 'Follow hybrid' : 'Off', sa.codex)),
-        c.value ? effortRow(`sub_${c.id}`, c.value) : null)) : null);
+      on ? otherSlots.map(crewRow) : null);
   }
   // A local server: connected (a lit dot) or not, its address if it was added, and why its models aren't in the
   // Model menu (not running, or none can see images). Ollama and LM Studio disconnect; added ones are removed.

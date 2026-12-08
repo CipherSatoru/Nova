@@ -13,6 +13,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DIR } from './store.mjs';
 
 const VIEWPORT_W = 1280;
@@ -22,6 +23,78 @@ const VIEWPORT_H = 860;
 const NOVA_CHROME_SEED_COLOR = (0xFF0F5C63 | 0);
 
 const BLOCKED_HOSTS = /^(?:169\.254\.169\.254|metadata\.google\.internal|metadata\.goog|100\.100\.100\.200)$/i;
+
+const NOVA_BROWSER_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#13474f"/>
+      <stop offset="60%" stop-color="#071b1f"/>
+      <stop offset="100%" stop-color="#030c0e"/>
+    </radialGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#bg)"/>
+  <rect x="3" y="3" width="122" height="122" rx="27" fill="none" stroke="#78ffe2" stroke-opacity="0.45" stroke-width="3"/>
+  <circle cx="64" cy="64" r="38" fill="none" stroke="#78ffe2" stroke-width="7"/>
+  <circle cx="50" cy="58" r="6.5" fill="#78ffe2"/>
+  <circle cx="78" cy="58" r="6.5" fill="#78ffe2"/>
+  <path d="M46 79c6 7 30 7 36 0" fill="none" stroke="#78ffe2" stroke-width="6" stroke-linecap="round"/>
+</svg>`;
+
+/**
+ * Install a Linux desktop entry + Nova Browser icon so `--class=NovaBrowser` displays Nova's real teal icon
+ * in KDE Plasma, GNOME, Wayland, and X11 docks/taskbars instead of a generic gear icon.
+ */
+export function ensureNovaBrowserDesktopEntry({ homeDir = os.homedir(), iconSource = null } = {}) {
+  if (process.platform !== 'linux') return null;
+  try {
+    const appsDir = path.join(homeDir, '.local', 'share', 'applications');
+    const svgDir = path.join(homeDir, '.local', 'share', 'icons', 'hicolor', 'scalable', 'apps');
+    const pngDir = path.join(homeDir, '.local', 'share', 'icons', 'hicolor', '256x256', 'apps');
+    fs.mkdirSync(appsDir, { recursive: true });
+    fs.mkdirSync(svgDir, { recursive: true });
+    const svgPath = path.join(svgDir, 'nova-browser.svg');
+    fs.writeFileSync(svgPath, NOVA_BROWSER_ICON_SVG, 'utf8');
+
+    // Prefer a real bundled Nova PNG icon when available (KDE/GNOME docks resolve absolute PNG paths immediately).
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const pngCandidates = [
+      iconSource,
+      path.resolve(here, '../src-tauri/icons/128x128@2x.png'),
+      path.resolve(here, '../src-tauri/icons/icon.png'),
+      path.resolve(here, '../src-tauri/icons/128x128.png'),
+      '/usr/share/icons/hicolor/256x256@2/apps/nova.png',
+      '/usr/share/icons/hicolor/128x128/apps/nova.png',
+    ].filter(Boolean);
+    let iconPath = svgPath;
+    for (const src of pngCandidates) {
+      if (fs.existsSync(src)) {
+        fs.mkdirSync(pngDir, { recursive: true });
+        const dst = path.join(pngDir, 'nova-browser.png');
+        fs.copyFileSync(src, dst);
+        iconPath = dst;
+        break;
+      }
+    }
+
+    const desktopPath = path.join(appsDir, 'NovaBrowser.desktop');
+    const desktopContent = [
+      '[Desktop Entry]',
+      'Type=Application',
+      'Name=Nova Browser',
+      'GenericName=Nova AI Browser',
+      'Comment=Dedicated high-precision visual browser for Nova',
+      `Icon=${iconPath}`,
+      'StartupWMClass=NovaBrowser',
+      'Categories=Network;WebBrowser;',
+      'NoDisplay=true',
+      '',
+    ].join('\n');
+    fs.writeFileSync(desktopPath, desktopContent, 'utf8');
+    return { desktopPath, iconPath };
+  } catch {
+    return null;
+  }
+}
 
 /** Sleek dark-glass Nova Browser start page shown on initial launch (instead of stark white about:blank). */
 export const NOVA_START_PAGE = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
@@ -80,6 +153,11 @@ export function applyNovaBrowserTheme(profileDir) {
     };
     prefs.bookmark_bar = { ...(prefs.bookmark_bar || {}), show_on_all_tabs: false };
     prefs.session = { ...(prefs.session || {}), restore_on_startup: 5 };
+    // Clear external extension alert prompts (e.g., KDE plasma-browser-integration on Linux).
+    prefs.extensions = {
+      ...(prefs.extensions || {}),
+      alerts: { initialized: true },
+    };
     fs.writeFileSync(prefFile, JSON.stringify(prefs));
 
     // 2. Local State: set profile cache display name to "Nova Browser".
@@ -356,18 +434,117 @@ const INDEX_SCRIPT = `(() => {
   const vw = window.innerWidth || 1280, vh = window.innerHeight || 860;
   const clean = (s) => String(s ?? '').replace(/\\s+/g, ' ').trim();
   const norm = (s) => clean(s).replace(/\\u2026/g, '...').slice(0, 120);
-  const INTERACTIVE = 'a[href],button,input:not([type="hidden"]),textarea,select,summary,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="checkbox"],[role="radio"],[role="combobox"],[role="textbox"],[role="searchbox"],[role="option"],[role="switch"],[role="slider"],[contenteditable="true"],[contenteditable=""],[onclick],[tabindex]:not([tabindex="-1"])';
+  const INTERACTIVE = 'a[href],button,input:not([type="hidden"]),textarea,select,summary,label[for],[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="checkbox"],[role="radio"],[role="combobox"],[role="textbox"],[role="searchbox"],[role="option"],[role="switch"],[role="slider"],[contenteditable="true"],[contenteditable=""],[onclick],[tabindex]:not([tabindex="-1"])';
+
+  // Detect active top-layer modal dialogs (<dialog open> or aria-modal="true") so we focus on modal controls
+  // instead of indexing background links occluded behind the modal backdrop (e.g. Lichess AI setup dialog).
+  const openDialogs = [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')].filter((d) => {
+    const st = window.getComputedStyle(d);
+    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+    const r = d.getBoundingClientRect();
+    return r.width > 40 && r.height > 40 && r.bottom > 0 && r.top < vh;
+  });
+  const activeModal = openDialogs.length ? openDialogs[openDialogs.length - 1] : null;
 
   const entries = [];
   const seen = new Set();
   const scrollers = [];
   const frameTexts = [];
+  const boards = [];
+
+  // Detect interactive boards / game canvases (e.g. Lichess Chessground <cg-board>, large <canvas> games).
+  try {
+    for (const cg of document.querySelectorAll('cg-board')) {
+      const r = cg.getBoundingClientRect();
+      if (r.width < 120 || r.height < 120) continue;
+      const wrap = cg.closest('.cg-wrap') || cg.parentElement;
+      const orient = wrap?.classList?.contains('orientation-black') ? 'black' : 'white';
+      const sq = r.width / 8;
+      const files = orient === 'white' ? 'abcdefgh' : 'hgfedcba';
+      const ranks = orient === 'white' ? '87654321' : '12345678';
+      const pieces = [];
+      for (const p of cg.querySelectorAll('piece')) {
+        const pr = p.getBoundingClientRect();
+        if (pr.width < 4 || pr.height < 4) continue;
+        const col = Math.max(0, Math.min(7, Math.floor((pr.left + pr.width / 2 - r.left) / sq)));
+        const row = Math.max(0, Math.min(7, Math.floor((pr.top + pr.height / 2 - r.top) / sq)));
+        const square = files[col] + ranks[row];
+        const cls = [...p.classList].filter((c) => c !== 'dragging' && c !== 'ghost').join(' ');
+        pieces.push({
+          piece: cls,
+          square,
+          x: Math.round(r.left + (col + 0.5) * sq),
+          y: Math.round(r.top + (row + 0.5) * sq),
+        });
+      }
+      let moves = [...document.querySelectorAll('l4x kwdb, .rm6 kwdb, .tview2 move, rm6 kwdb')].map((m) => clean(m.textContent)).filter(Boolean);
+      if (!moves.length) {
+        // Lichess obfuscates move-list tag names per build (e.g. R7LV/DV2X/AUX8); match SAN move leaves inside the game table.
+        const SAN = /^(?:[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?|O-O(?:-O)?)[+#!?]*$/;
+        const table = document.querySelector('.round__app, .round__app__table, .analyse__moves, .puzzle__moves, main');
+        if (table) {
+          for (const node of table.querySelectorAll('*')) {
+            if (node.children.length === 0 && !node.closest('cg-board, coords, script, style')) {
+              const t = clean(node.textContent);
+              if (t && SAN.test(t)) moves.push(t);
+            }
+          }
+        }
+      }
+      moves = moves.slice(-16);
+      const lastMove = [];
+      for (const sqEl of cg.querySelectorAll('square.last-move')) {
+        const sr = sqEl.getBoundingClientRect();
+        if (sr.width < 4 || sr.height < 4) continue;
+        const col = Math.max(0, Math.min(7, Math.floor((sr.left + sr.width / 2 - r.left) / sq)));
+        const row = Math.max(0, Math.min(7, Math.floor((sr.top + sr.height / 2 - r.top) / sq)));
+        lastMove.push(files[col] + ranks[row]);
+      }
+      const turn = /your turn/i.test(document.title) ? 'your-turn' : /waiting for opponent/i.test(document.title) ? 'opponent-turn' : '';
+      const status = clean(document.querySelector('.rcontrols .status, .result-wrap .status, .status')?.textContent || '') || turn;
+      boards.push({
+        kind: 'chessground',
+        orientation: orient,
+        left: Math.round(r.left),
+        top: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        squareSize: Math.round(sq * 10) / 10,
+        pieces,
+        moves,
+        ...(lastMove.length ? { lastMove } : {}),
+        ...(status ? { status: status.slice(0, 80) } : {}),
+      });
+    }
+    if (!boards.length) {
+      for (const cv of document.querySelectorAll('canvas')) {
+        const r = cv.getBoundingClientRect();
+        if (r.width >= 180 && r.height >= 180 && r.bottom > 0 && r.top < vh) {
+          boards.push({
+            kind: 'canvas',
+            label: norm(cv.getAttribute('aria-label') || cv.id || 'canvas'),
+            left: Math.round(r.left),
+            top: Math.round(r.top),
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+          });
+          if (boards.length >= 3) break;
+        }
+      }
+    }
+  } catch {}
 
   const collect = (root, doc, win, ox, oy, depth, inShadow = false) => {
     if (!root || depth > 4) return;
     try {
       for (const el of root.querySelectorAll(INTERACTIVE)) {
         if (!seen.has(el)) { seen.add(el); entries.push({ el, doc, win, ox, oy, inShadow }); }
+      }
+      for (const el of root.querySelectorAll('label')) {
+        if (!seen.has(el) && el.querySelector?.('input[type="radio"],input[type="checkbox"]')) {
+          seen.add(el);
+          entries.push({ el, doc, win, ox, oy, inShadow });
+        }
       }
       for (const el of root.querySelectorAll('*')) {
         if (el.shadowRoot) collect(el.shadowRoot, doc, win, ox, oy, depth + 1, true);
@@ -382,6 +559,25 @@ const INDEX_SCRIPT = `(() => {
               collect(fdoc, fdoc, fwin, ox + fr.left, oy + fr.top, depth + 1, false);
             }
           } catch {}
+        }
+        // Catch custom React/Vue/Lichess clickable controls styled with cursor:pointer (not native <button>/<a>).
+        if (!seen.has(el) && entries.length < 240 && !el.closest?.('#__nova_browser_hud__') && !el.closest?.('#__nova_som_layer__')) {
+          const tag = el.tagName;
+          const insideInteractive = el.parentElement?.closest?.('a[href],button,label,summary,[role="button"],[role="tab"],[role="menuitem"],[role="option"]');
+          if (!insideInteractive && tag !== 'HTML' && tag !== 'BODY' && tag !== 'CG-BOARD' && tag !== 'PIECE' && tag !== 'SQUARE') {
+            const st = win.getComputedStyle(el);
+            if (st && st.cursor === 'pointer' && st.display !== 'none' && st.visibility !== 'hidden') {
+              const r = el.getBoundingClientRect();
+              if (r.width >= 14 && r.height >= 14 && r.width <= 460 && r.height <= 220) {
+                const hasChildInteractive = el.querySelector?.('a[href],button,input,select,textarea,[role="button"]');
+                const txt = clean(el.getAttribute?.('aria-label') || el.getAttribute?.('title') || el.innerText || '');
+                if (!hasChildInteractive && txt && txt.length <= 90) {
+                  seen.add(el);
+                  entries.push({ el, doc, win, ox, oy, inShadow, customPointer: true });
+                }
+              }
+            }
+          }
         }
         // Detect scrollable inner panes (sidebars, modals, chat panes, lists).
         if (scrollers.length < 6 && el !== doc.body && el !== doc.documentElement && !el.closest?.('#__nova_browser_hud__')) {
@@ -399,7 +595,7 @@ const INDEX_SCRIPT = `(() => {
       }
     } catch {}
   };
-  collect(document, document, window, 0, 0, 0, false);
+  collect(activeModal || document, document, window, 0, 0, 0, false);
 
   const labelFor = (el, doc) => {
     const aria = el.getAttribute?.('aria-label');
@@ -442,6 +638,12 @@ const INDEX_SCRIPT = `(() => {
     if (t === 'textarea') return 'textarea';
     if (t === 'select') return 'select';
     if (t === 'input') return (el.type || 'text').toLowerCase();
+    if (t === 'label') {
+      const inp = el.control || el.querySelector?.('input');
+      if (inp?.type === 'radio') return 'radio';
+      if (inp?.type === 'checkbox') return 'checkbox';
+      return 'button';
+    }
     if (el.isContentEditable) return 'textbox';
     return t;
   };
@@ -464,7 +666,7 @@ const INDEX_SCRIPT = `(() => {
         if (!inner || inner === hit) break;
         hit = inner;
       }
-      if (!hit || hit === el || el.contains(hit) || hit.contains(el)) return [px, py, true];
+      if (!hit || hit === el || el.contains(hit) || (hit !== doc.documentElement && hit !== doc.body && hit.contains(el))) return [px, py, true];
       const hr = hit.getBoundingClientRect();
       if (hr.width <= r.width * 1.5 && hr.height <= r.height * 1.5) return [px, py, true];
     }
@@ -513,7 +715,8 @@ const INDEX_SCRIPT = `(() => {
       entry.options = [...(el.options || [])].slice(0, 12).map((o) => norm(o.text || o.value));
     }
     if (role === 'checkbox' || role === 'radio' || role === 'switch') {
-      entry.checked = !!(el.checked ?? (el.getAttribute('aria-checked') === 'true'));
+      const ctrl = el.tagName === 'LABEL' ? (el.control || el.querySelector?.('input')) : el;
+      entry.checked = !!(ctrl?.checked ?? (el.getAttribute('aria-checked') === 'true'));
     }
     if (el.disabled || el.getAttribute?.('aria-disabled') === 'true') entry.disabled = true;
     items.push(entry);
@@ -530,32 +733,52 @@ const INDEX_SCRIPT = `(() => {
     scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY), maxY: Math.max(0, Math.round((document.documentElement?.scrollHeight || vh) - vh)) },
     elements: items,
     scrollers,
+    boards,
     errors,
     pageText: pageText.slice(0, 1400),
   };
 })()`;
 
-// Stamp crisp Set-of-Marks (SoM) numeric badges onto the viewport strictly for the vision screenshot frame, then remove.
-const SOM_STAMP_SCRIPT = (elements) => `(() => {
+// Stamp crisp Set-of-Marks (SoM) numeric badges (plus optional 100px precision coordinate ruler for boards/canvases)
+// strictly for the vision screenshot frame, then remove immediately.
+const SOM_STAMP_SCRIPT = (elements, { showGrid = false } = {}) => `(() => {
   try {
     let layer = document.getElementById('__nova_som_layer__');
     if (layer) layer.remove();
     layer = document.createElement('div');
     layer.id = '__nova_som_layer__';
-    layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;';
-    const items = ${JSON.stringify(elements.slice(0, 90).map((e) => ({ ref: e.ref, l: e.left, t: e.top, w: e.w, h: e.h })))};
+    layer.setAttribute('popover', 'manual');
+    layer.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;margin:0;padding:0;border:none;background:transparent;pointer-events:none;z-index:2147483646;overflow:hidden;';
+    const vw = window.innerWidth || 1280, vh = window.innerHeight || 860;
+    if (${showGrid ? 'true' : 'false'}) {
+      for (let x = 100; x < vw; x += 100) {
+        const tick = document.createElement('div');
+        tick.textContent = String(x);
+        tick.style.cssText = 'position:fixed;left:' + (x - 14) + 'px;top:0;width:28px;height:12px;line-height:12px;text-align:center;background:rgba(4,20,22,0.82);color:#78ffe2;border-bottom:1px solid rgba(120,255,226,0.55);font:700 8.5px/12px ui-monospace,monospace;';
+        layer.appendChild(tick);
+      }
+      for (let y = 100; y < vh; y += 100) {
+        const tick = document.createElement('div');
+        tick.textContent = String(y);
+        tick.style.cssText = 'position:fixed;left:0;top:' + (y - 6) + 'px;width:24px;height:12px;line-height:12px;text-align:center;background:rgba(4,20,22,0.82);color:#78ffe2;border-right:1px solid rgba(120,255,226,0.55);font:700 8.5px/12px ui-monospace,monospace;';
+        layer.appendChild(tick);
+      }
+    }
+    const items = ${JSON.stringify(elements.slice(0, 90).map((e) => ({ ref: e.ref, l: e.left, t: e.top, w: e.w, h: e.h, isForm: ['text', 'search', 'email', 'password', 'url', 'tel', 'number', 'textarea', 'textbox', 'select', 'combobox', 'searchbox'].includes(e.role) })))};
     const placed = [];
     for (const it of items) {
-      const bx = Math.max(1, Math.min((window.innerWidth || 1280) - 24, it.l));
-      const by = Math.max(1, Math.min((window.innerHeight || 860) - 16, it.t - 1));
+      const bx = Math.max(1, Math.min(vw - 24, it.l));
+      const by = Math.max(1, Math.min(vh - 16, it.t - 1));
       if (placed.some((p) => Math.abs(p[0] - bx) < 18 && Math.abs(p[1] - by) < 13)) continue;
       placed.push([bx, by]);
+      const accent = it.isForm ? '#ffd166' : '#78ffe2';
       const tag = document.createElement('div');
       tag.textContent = String(it.ref);
-      tag.style.cssText = 'position:fixed;left:' + bx + 'px;top:' + by + 'px;padding:0 3.5px;min-width:14px;height:13px;line-height:13px;text-align:center;border-radius:3px;background:rgba(4,20,22,0.92);border:1px solid #78ffe2;color:#78ffe2;font:700 9.5px/13px ui-monospace,monospace;box-shadow:0 1px 3px rgba(0,0,0,0.6);';
+      tag.style.cssText = 'position:fixed;left:' + bx + 'px;top:' + by + 'px;padding:0 3.5px;min-width:14px;height:13px;line-height:13px;text-align:center;border-radius:3px;background:rgba(4,20,22,0.92);border:1px solid ' + accent + ';color:' + accent + ';font:700 9.5px/13px ui-monospace,monospace;box-shadow:0 1px 3px rgba(0,0,0,0.6);';
       layer.appendChild(tag);
     }
     (document.documentElement || document.body).appendChild(layer);
+    try { layer.showPopover?.(); } catch {}
   } catch {}
 })()`;
 
@@ -567,11 +790,13 @@ const HUD_SHOW_SCRIPT = (x, y, click, status = '') => `(() => {
     if (!hud) {
       hud = document.createElement('div');
       hud.id = '__nova_browser_hud__';
-      hud.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;';
+      hud.setAttribute('popover', 'manual');
+      hud.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;margin:0;padding:0;border:none;background:transparent;pointer-events:none;z-index:2147483647;overflow:hidden;';
       hud.innerHTML = '<div id="__nova_cursor__" style="position:fixed;left:0;top:0;width:24px;height:24px;transform:translate(-40px,-40px);transition:transform 90ms linear;filter:drop-shadow(0 2px 8px rgba(120,255,226,.8));">'
         + '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M4 3l15 9.5-6.6 1.7-3.2 6.3z" fill="#78ffe2" stroke="#04191b" stroke-width="1.8" stroke-linejoin="round"/></svg></div>'
         + '<div id="__nova_badge__" style="position:fixed;right:12px;bottom:12px;display:flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;background:rgba(5,20,23,0.92);border:1px solid rgba(120,255,226,0.5);color:#d7fff6;font:600 11px/1.2 ui-monospace,monospace;letter-spacing:.03em;box-shadow:0 6px 20px rgba(0,0,0,.45);backdrop-filter:blur(8px);"><span style="width:7px;height:7px;border-radius:50%;background:#78ffe2;box-shadow:0 0 8px #78ffe2;display:inline-block;"></span><span id="__nova_badge_txt__">NOVA BROWSER · You can click anytime</span></div>';
       (document.documentElement || document.body).appendChild(hud);
+      try { hud.showPopover?.(); } catch {}
     }
     hud.style.display = 'block';
     const btxt = document.getElementById('__nova_badge_txt__');
@@ -605,6 +830,7 @@ export function createNovaBrowser({
   onEvent = () => {},
 } = {}) {
   let proc = null;
+  let attachedExisting = false;
   let debugPort = null;
   let activeTargetId = null;
   let pageCdp = null;
@@ -635,11 +861,14 @@ export function createNovaBrowser({
   }
 
   async function isAlive() {
-    if (!proc || proc.exitCode !== null || !debugPort) return false;
+    if (!debugPort) return false;
+    if (!attachedExisting && (!proc || proc.exitCode !== null)) return false;
     try {
       const res = await fetch(`${baseHttp()}/json/version`, { signal: AbortSignal.timeout(1500) });
-      return res.ok;
-    } catch { return false; }
+      if (res.ok) return true;
+    } catch {}
+    if (attachedExisting) { attachedExisting = false; debugPort = null; }
+    return false;
   }
 
   async function connectToTarget(target) {
@@ -713,10 +942,32 @@ export function createNovaBrowser({
         throw new Error('No Chromium-based browser found (install Chrome, Brave, Edge, or Chromium, or set NOVA_BROWSER_BIN).');
       }
       fs.mkdirSync(profileDir, { recursive: true });
-      applyNovaBrowserTheme(profileDir);
       const resolvedProfile = (fs.realpathSync.native ?? fs.realpathSync)(profileDir);
       const activePortFile = path.join(resolvedProfile, 'DevToolsActivePort');
+
+      // Reuse an already-running Nova Browser on this same profile (e.g. main Nova + Browser Subagent sharing one window!).
+      if (fs.existsSync(activePortFile)) {
+        try {
+          const existingPort = Number(fs.readFileSync(activePortFile, 'utf8').trim().split(/\r?\n/)[0]);
+          if (Number.isInteger(existingPort) && existingPort > 0) {
+            const vr = await fetch(`http://127.0.0.1:${existingPort}/json/version`, { signal: AbortSignal.timeout(1200) });
+            if (vr.ok) {
+              const vj = await vr.json().catch(() => null);
+              if (vj?.['User-Agent']) browserUa = String(vj['User-Agent']).replace(/HeadlessChrome\//g, 'Chrome/');
+              debugPort = existingPort;
+              attachedExisting = true;
+              proc = null;
+              onEvent({ type: 'browser_attach', port: debugPort });
+              return;
+            }
+          }
+        } catch {}
+      }
+
+      applyNovaBrowserTheme(profileDir);
+      if (!headless && process.platform === 'linux') ensureNovaBrowserDesktopEntry();
       try { fs.unlinkSync(activePortFile); } catch {}
+      attachedExisting = false;
       const args = [
         `--user-data-dir=${resolvedProfile}`,
         '--remote-debugging-port=0',
@@ -724,6 +975,11 @@ export function createNovaBrowser({
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-blink-features=AutomationControlled',
+        '--disable-extensions',
+        '--disable-component-extensions-with-background-pages',
+        '--no-service-autorun',
+        '--disable-component-update',
+        '--disable-domain-reliability',
         '--disable-infobars',
         '--disable-features=Translate',
         '--disable-popup-blocking',
@@ -819,24 +1075,78 @@ export function createNovaBrowser({
     await evalJs(cdp, 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))').catch(() => {});
   }
 
-  async function snapshot({ includeImage = true, fullPage = false, showTags = true } = {}) {
+  // Pruned CDP Accessibility tree (Antigravity-style semantic landmarks & controls that supplement DOM refs).
+  async function fetchPrunedAxTree(cdp) {
+    try {
+      const res = await cdp.send('Accessibility.getFullAXTree', { depth: 5 }, 3500);
+      const nodes = Array.isArray(res?.nodes) ? res.nodes : [];
+      const KEEP = new Set(['heading', 'dialog', 'alert', 'status', 'alertdialog', 'tablist', 'tab', 'menu', 'menuitem', 'grid', 'slider', 'switch']);
+      const out = [];
+      for (const n of nodes) {
+        if (n.ignored) continue;
+        const role = String(n.role?.value ?? '').toLowerCase();
+        const name = String(n.name?.value ?? '').replace(/\s+/g, ' ').trim();
+        if (!name || !KEEP.has(role)) continue;
+        out.push(`${role}: ${name.slice(0, 80)}`);
+        if (out.length >= 24) break;
+      }
+      return out;
+    } catch { return []; }
+  }
+
+  // Lightweight state signature captured before/after actions to verify whether the page actually changed.
+  async function captureStateSig(cdp) {
+    return evalJs(cdp, `(() => {
+      const txt = (document.body?.innerText || '').slice(0, 4000);
+      let h = 2166136261;
+      for (let i = 0; i < txt.length; i++) h = Math.imul(h ^ txt.charCodeAt(i), 16777619);
+      const cg = [...document.querySelectorAll('cg-board piece')].map((p) => p.className + '@' + Math.round(p.getBoundingClientRect().left) + ',' + Math.round(p.getBoundingClientRect().top)).sort().join('|');
+      return {
+        url: location.href,
+        title: document.title || '',
+        hash: (h >>> 0).toString(16),
+        domCount: document.querySelectorAll('*').length,
+        boardSig: cg,
+        activeTag: document.activeElement?.tagName || '',
+      };
+    })()`).catch(() => null);
+  }
+
+  function describeStateDiff(before, after, actionLabel = 'action') {
+    if (!before || !after) return '';
+    const changes = [];
+    if (before.url !== after.url) changes.push(`navigated to ${after.url}`);
+    else if (before.title !== after.title) changes.push(`title -> "${after.title}"`);
+    if (before.boardSig !== after.boardSig) changes.push('board pieces moved');
+    if (before.hash !== after.hash) changes.push('page content updated');
+    if (Math.abs((after.domCount ?? 0) - (before.domCount ?? 0)) >= 2) changes.push(`DOM nodes ${before.domCount}->${after.domCount}`);
+    if (changes.length) return `Verified (${actionLabel}): ${changes.join(', ')}.`;
+    return `Notice (${actionLabel}): page state did not change — check coordinates, try drag vs click, or inspect with browser_eval.`;
+  }
+
+  async function snapshot({ includeImage = true, fullPage = false, showTags = true, grid = false } = {}) {
     const cdp = await ensurePage();
     if (!headless) await evalJs(cdp, HUD_TOGGLE_SCRIPT(false)).catch(() => {});
-    const info = await evalJs(cdp, INDEX_SCRIPT);
+    const [info, axSummary] = await Promise.all([evalJs(cdp, INDEX_SCRIPT), fetchPrunedAxTree(cdp)]);
+    const hasBoard = Array.isArray(info.boards) && info.boards.length > 0;
+    const showGrid = Boolean(grid || hasBoard);
     let image = null;
     if (includeImage) {
-      if (showTags && info.elements?.length) {
-        await evalJs(cdp, SOM_STAMP_SCRIPT(info.elements)).catch(() => {});
+      if ((showTags && info.elements?.length) || showGrid) {
+        await evalJs(cdp, SOM_STAMP_SCRIPT(showTags ? (info.elements ?? []) : [], { showGrid })).catch(() => {});
       }
       try {
+        const vw = Math.max(100, info.viewport?.width || VIEWPORT_W);
+        const vh = Math.max(100, info.viewport?.height || VIEWPORT_H);
+        // 1:1 exact CSS-pixel capture (scale: 1) eliminates HiDPI 1.25x/1.5x/2x coordinate drift for vision models!
         const shot = await cdp.send('Page.captureScreenshot', {
           format: 'jpeg',
-          quality: 84,
-          ...(fullPage ? { captureBeyondViewport: true } : {}),
+          quality: 85,
+          ...(fullPage ? { captureBeyondViewport: true } : { clip: { x: 0, y: 0, width: vw, height: vh, scale: 1 } }),
         });
         if (shot?.data) image = { data: shot.data, mediaType: 'image/jpeg' };
       } finally {
-        if (showTags && info.elements?.length) {
+        if ((showTags && info.elements?.length) || showGrid) {
           await evalJs(cdp, SOM_CLEAR_SCRIPT).catch(() => {});
         }
       }
@@ -846,8 +1156,24 @@ export function createNovaBrowser({
     const lines = [
       `Nova Browser — ${info.title || '(untitled)'}`,
       `URL: ${info.url}`,
-      `Viewport: ${info.viewport.width}x${info.viewport.height} · Scroll: ${info.scroll.y}/${info.scroll.maxY}px`,
+      `Viewport: ${info.viewport.width}x${info.viewport.height} (1:1 CSS pixels${showGrid ? ', 100px ruler ticks on screenshot' : ''}) · Scroll: ${info.scroll.y}/${info.scroll.maxY}px`,
     ];
+    if (info.boards?.length) {
+      for (const b of info.boards) {
+        if (b.kind === 'chessground') {
+          lines.push(`Interactive Chessboard (Lichess Chessground): orientation=${b.orientation} rect=[${b.left},${b.top},${b.width}x${b.height}] square=${b.squareSize}px${b.status ? ` status="${b.status}"` : ''}`);
+          if (b.lastMove?.length) lines.push(`Last move squares: ${b.lastMove.join(' <-> ')}`);
+          if (b.moves?.length) lines.push(`Recent moves: ${b.moves.join(' ')}`);
+          if (b.pieces?.length) {
+            const pStr = b.pieces.map((p) => `${p.piece.replace(/\bwhite\b/g, 'W').replace(/\bblack\b/g, 'B').replace(/\s+/g, '')}@${p.square}(${p.x},${p.y})`).join(' ');
+            lines.push(`Pieces (exact pixel centers): ${pStr}`);
+          }
+          lines.push(`Square center formula (${b.orientation}): file a..h col=${b.orientation === 'white' ? '0..7' : '7..0'}, rank 8..1 row=${b.orientation === 'white' ? '0..7' : '7..0'} -> x=${b.left}+(col+0.5)*${b.squareSize}, y=${b.top}+(row+0.5)*${b.squareSize}. Move by browser_drag or browser_batch click(from)->click(to).`);
+        } else {
+          lines.push(`Interactive Canvas "${b.label}": rect=[${b.left},${b.top},${b.width}x${b.height}] center=(${Math.round(b.left + b.width / 2)},${Math.round(b.top + b.height / 2)})`);
+        }
+      }
+    }
     if (info.elements?.length) {
       lines.push('Interactive elements (numbered badges match the screenshot — pass ref to browser_click / browser_type / browser_select):');
       for (const e of info.elements) {
@@ -861,6 +1187,9 @@ export function createNovaBrowser({
     } else {
       lines.push('(No interactive elements indexed on this viewport — you can still click by x,y or scroll.)');
     }
+    if (axSummary.length) {
+      lines.push(`Accessibility landmarks: ${axSummary.slice(0, 14).join(' · ')}`);
+    }
     if (info.scrollers?.length) {
       lines.push(`Scrollable containers: ${info.scrollers.map((s) => `"${s.label}" at (${s.x},${s.y}) ${s.scrollY}/${s.maxY}px`).join('; ')}`);
     }
@@ -872,7 +1201,7 @@ export function createNovaBrowser({
     if (info.pageText) {
       lines.push('', 'Visible text:', info.pageText.slice(0, 900));
     }
-    return { ...info, errors: mergedErrors, image, summary: lines.join('\n') };
+    return { ...info, axSummary, errors: mergedErrors, image, summary: lines.join('\n') };
   }
 
   async function goto(url) {
@@ -1032,22 +1361,25 @@ export function createNovaBrowser({
 
   async function click({ ref, text, selector, x, y, button = 'left', double = false } = {}) {
     const cdp = await ensurePage();
-    const beforeUrl = await evalJs(cdp, 'location.href').catch(() => '');
+    const beforeSig = await captureStateSig(cdp);
     const target = await resolveTarget(cdp, { ref, text, selector, x, y });
     await smoothMove(cdp, target.x, target.y, { clickRipple: true, status: `Clicking ${target.label.slice(0, 26)}` });
     if (!headless) await sleep(35);
     const btn = button === 'right' ? 'right' : button === 'middle' ? 'middle' : 'left';
+    const btnMask = btn === 'right' ? 2 : btn === 'middle' ? 4 : 1;
     const clicks = double ? 2 : 1;
     for (let i = 1; i <= clicks; i++) {
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: btn, clickCount: i });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: btn, buttons: btnMask, clickCount: i, pointerType: 'mouse' });
       await sleep(22);
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: btn, clickCount: i });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: btn, buttons: 0, clickCount: i, pointerType: 'mouse' });
       if (i < clicks) await sleep(40);
     }
     await waitForSettle(cdp, 3000);
+    const afterSig = await captureStateSig(cdp);
+    const diff = describeStateDiff(beforeSig, afterSig, `click ${target.label.slice(0, 32)}`);
     const snap = await snapshot();
-    const navigated = beforeUrl && snap.url && snap.url !== beforeUrl;
-    return { ...snap, clicked: target, navigated };
+    const navigated = Boolean(beforeSig?.url && snap.url && snap.url !== beforeSig.url);
+    return { ...snap, clicked: target, navigated, diff, summary: `${diff ? `${diff}\n` : ''}${snap.summary}` };
   }
 
   async function hover({ ref, text, selector, x, y } = {}) {
@@ -1091,28 +1423,32 @@ export function createNovaBrowser({
     return { ...snap, selected: chosen };
   }
 
-  async function drag({ fromRef, fromX, fromY, toRef, toX, toY, steps = 12 } = {}) {
+  async function drag({ fromRef, fromX, fromY, x, y, toRef, toX, toY, steps = 12 } = {}) {
     const cdp = await ensurePage();
-    const from = await resolveTarget(cdp, { ref: fromRef, x: fromX, y: fromY });
+    const beforeSig = await captureStateSig(cdp);
+    const from = await resolveTarget(cdp, { ref: fromRef, x: fromX ?? x, y: fromY ?? y });
     const to = await resolveTarget(cdp, { ref: toRef, x: toX, y: toY });
     await smoothMove(cdp, from.x, from.y, { status: 'Dragging' });
-    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', clickCount: 1 });
-    await sleep(30);
-    const n = headless ? 4 : Math.max(6, Math.min(20, Number(steps) || 12));
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1, pointerType: 'mouse' });
+    await sleep(35);
+    const n = Math.max(6, Math.min(20, Number(steps) || (headless ? 8 : 12)));
     for (let i = 1; i <= n; i++) {
       const t = i / n;
       const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
       const px = Math.round(from.x + (to.x - from.x) * ease);
       const py = Math.round(from.y + (to.y - from.y) * ease);
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: px, y: py, button: 'left', buttons: 1, clickCount: 0 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: px, y: py, button: 'left', buttons: 1, clickCount: 0, pointerType: 'mouse' });
       if (!headless && i % 2 === 0) await evalJs(cdp, HUD_SHOW_SCRIPT(px, py, false, 'Dragging')).catch(() => {});
-      await sleep(headless ? 6 : 16);
+      await sleep(headless ? 10 : 18);
     }
-    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', clickCount: 1 });
+    await sleep(25);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1, pointerType: 'mouse' });
     cursorPos = { x: to.x, y: to.y };
-    await waitForSettle(cdp, 1800);
+    await waitForSettle(cdp, 2000);
+    const afterSig = await captureStateSig(cdp);
+    const diff = describeStateDiff(beforeSig, afterSig, `drag (${from.x},${from.y})->(${to.x},${to.y})`);
     const snap = await snapshot();
-    return { ...snap, dragged: { from, to } };
+    return { ...snap, dragged: { from, to }, diff, summary: `${diff ? `${diff}\n` : ''}${snap.summary}` };
   }
 
   async function type({ text, ref, label, selector, clear = false, pressEnter = false } = {}) {
@@ -1331,11 +1667,124 @@ export function createNovaBrowser({
     throw new Error(`Unknown browser_tabs action: "${action}".`);
   }
 
+  /** Execute an atomic multi-step browser workflow in ONE round-trip (click, drag, type, select, hover, scroll, key, wait). */
+  async function batch(steps = []) {
+    const cdp = await ensurePage();
+    const beforeSig = await captureStateSig(cdp);
+    const done = [];
+    for (const raw of (Array.isArray(steps) ? steps : []).slice(0, 20)) {
+      const kind = String(raw?.do ?? '').toLowerCase();
+      if (kind === 'click') {
+        const target = await resolveTarget(cdp, { ref: raw.ref, text: raw.text, selector: raw.selector, x: raw.x, y: raw.y });
+        await smoothMove(cdp, target.x, target.y, { clickRipple: true, status: `Clicking ${target.label.slice(0, 22)}` });
+        const btn = raw.button === 'right' ? 'right' : raw.button === 'middle' ? 'middle' : 'left';
+        const btnMask = btn === 'right' ? 2 : btn === 'middle' ? 4 : 1;
+        const clicks = raw.double ? 2 : 1;
+        for (let i = 1; i <= clicks; i++) {
+          await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: btn, buttons: btnMask, clickCount: i, pointerType: 'mouse' });
+          await sleep(20);
+          await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: btn, buttons: 0, clickCount: i, pointerType: 'mouse' });
+          if (i < clicks) await sleep(35);
+        }
+        done.push(`click ${target.label.slice(0, 28)} (${target.x},${target.y})`);
+        await sleep(160);
+      } else if (kind === 'drag') {
+        const from = await resolveTarget(cdp, { ref: raw.from_ref ?? raw.fromRef, x: raw.from_x ?? raw.fromX, y: raw.from_y ?? raw.fromY });
+        const to = await resolveTarget(cdp, { ref: raw.to_ref ?? raw.toRef, x: raw.to_x ?? raw.toX, y: raw.to_y ?? raw.toY });
+        await smoothMove(cdp, from.x, from.y, { status: 'Dragging' });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1, pointerType: 'mouse' });
+        await sleep(30);
+        for (let i = 1; i <= 8; i++) {
+          const t = i / 8;
+          const px = Math.round(from.x + (to.x - from.x) * t);
+          const py = Math.round(from.y + (to.y - from.y) * t);
+          await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: px, y: py, button: 'left', buttons: 1, clickCount: 0, pointerType: 'mouse' });
+          await sleep(12);
+        }
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1, pointerType: 'mouse' });
+        cursorPos = { x: to.x, y: to.y };
+        done.push(`drag (${from.x},${from.y})->(${to.x},${to.y})`);
+        await sleep(180);
+      } else if (kind === 'hover') {
+        const target = await resolveTarget(cdp, { ref: raw.ref, text: raw.text, selector: raw.selector, x: raw.x, y: raw.y });
+        await smoothMove(cdp, target.x, target.y, { status: `Hovering ${target.label.slice(0, 22)}` });
+        done.push(`hover ${target.label.slice(0, 24)}`);
+        await sleep(180);
+      } else if (kind === 'type') {
+        if (raw.ref != null || raw.label || raw.selector) {
+          const target = await resolveTarget(cdp, { ref: raw.ref, text: raw.label, selector: raw.selector });
+          await smoothMove(cdp, target.x, target.y, { clickRipple: true, status: 'Typing' });
+          await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: 'left', buttons: 1, clickCount: 1, pointerType: 'mouse' });
+          await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', buttons: 0, clickCount: 1, pointerType: 'mouse' });
+          await evalJs(cdp, 'try { window.__novaLastEl?.focus?.(); } catch {}').catch(() => {});
+          await sleep(40);
+        }
+        if (raw.clear) {
+          const mod = process.platform === 'darwin' ? 4 : 2;
+          await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: mod });
+          await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: mod });
+          await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+          await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+        }
+        const s = String(raw.text ?? '');
+        if (s) await cdp.send('Input.insertText', { text: s });
+        if (raw.press_enter || raw.pressEnter) {
+          await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+          await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+        }
+        done.push(`type ${s.length} chars`);
+        await sleep(120);
+      } else if (kind === 'key' && raw.key) {
+        const k = parseKeySpec(raw.key);
+        await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k.key, code: k.code, windowsVirtualKeyCode: k.keyCode, modifiers: k.modifiers, ...(k.text ? { text: k.text } : {}) });
+        await sleep(18);
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k.key, code: k.code, windowsVirtualKeyCode: k.keyCode, modifiers: k.modifiers });
+        done.push(`key ${raw.key}`);
+        await sleep(120);
+      } else if (kind === 'scroll') {
+        const amt = Math.max(80, Math.min(2400, Number(raw.amount) || 480));
+        const dy = raw.direction === 'up' ? -amt : raw.direction === 'down' ? amt : 0;
+        const dx = raw.direction === 'left' ? -amt : raw.direction === 'right' ? amt : 0;
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: Number.isFinite(raw.x) ? raw.x : 640, y: Number.isFinite(raw.y) ? raw.y : 430, deltaX: dx, deltaY: dy });
+        done.push(`scroll ${raw.direction || 'down'}`);
+        await sleep(140);
+      } else if (kind === 'wait') {
+        await sleep(Math.max(50, Math.min(10_000, Number(raw.ms) || 500)));
+        done.push(`wait ${Number(raw.ms) || 500}ms`);
+      }
+    }
+    await waitForSettle(cdp, 3000);
+    const afterSig = await captureStateSig(cdp);
+    const diff = describeStateDiff(beforeSig, afterSig, `batch (${done.length} steps)`);
+    const snap = await snapshot();
+    return { ...snap, steps: done, diff, summary: `${diff ? `${diff}\n` : ''}Steps: ${done.join(' -> ')}\n${snap.summary}` };
+  }
+
+  /** Safe read-only page/DOM/canvas inspector (blocks cookie/storage/network exfiltration). */
+  const UNSAFE_EVAL_RE = /\b(?:document\s*\.\s*cookie\b|localStorage\b|sessionStorage\b|indexedDB\b|fetch\s*\(|XMLHttpRequest\b|WebSocket\b|sendBeacon\b|navigator\s*\.\s*clipboard\b)/i;
+  async function evalReadOnly(script) {
+    const code = String(script ?? '').trim();
+    if (!code) throw new Error('Provide a short JavaScript inspection expression.');
+    if (code.length > 4000) throw new Error('Inspection script is too long (max 4000 chars).');
+    if (UNSAFE_EVAL_RE.test(code)) {
+      throw new Error('Blocked unsafe inspection script (reading cookies, storage, clipboard, or making network requests is not allowed in browser_eval).');
+    }
+    const cdp = await ensurePage();
+    const val = await evalJs(cdp, `(async () => { ${/^\s*(return|const|let|var|for|if|try)\b/.test(code) ? code : `return (${code});`} })()`);
+    const text = typeof val === 'string' ? val : JSON.stringify(val, null, 2);
+    return { value: val, text: String(text ?? 'undefined').slice(0, 4000) };
+  }
+
   async function close() {
     pageCdp?.close();
     pageCdp = null;
     activeTargetId = null;
     debugPort = null;
+    if (attachedExisting) {
+      // Never kill the user's running Nova Browser window when disconnecting an attached subagent client.
+      attachedExisting = false;
+      return;
+    }
     if (proc) {
       const p = proc;
       proc = null;
@@ -1363,6 +1812,8 @@ export function createNovaBrowser({
     pressKey,
     nav,
     waitFor,
+    batch,
+    evalReadOnly,
     tabs,
     close,
   };
@@ -1513,6 +1964,20 @@ export function createNovaBrowser({
       await sleep(Math.max(100, Math.min(10_000, Number(ms) || 1000)));
       return camofoxSnapshot();
     },
+    async batch(steps = []) {
+      for (const s of (Array.isArray(steps) ? steps : []).slice(0, 20)) {
+        const k = String(s?.do ?? '').toLowerCase();
+        if (k === 'click') await camofoxEngine.click({ ref: s.ref, selector: s.selector, x: s.x, y: s.y });
+        else if (k === 'type') await camofoxEngine.type({ ref: s.ref, text: s.text, pressEnter: s.press_enter ?? s.pressEnter });
+        else if (k === 'key' && s.key) await camofoxEngine.pressKey(s.key);
+        else if (k === 'scroll') await camofoxEngine.scroll({ direction: s.direction, amount: s.amount });
+        else if (k === 'wait') await sleep(Math.max(50, Math.min(10_000, Number(s.ms) || 500)));
+      }
+      return camofoxSnapshot();
+    },
+    async evalReadOnly() {
+      throw new Error('browser_eval requires the Chromium Nova Browser engine.');
+    },
     async tabs({ action = 'list', index, url } = {}) {
       if (action === 'list') {
         const lines = camofoxTabs.map((t, i) => `${i + 1}${t.id === camofoxTabId ? ' [active]' : ''}: ${t.title || '(untitled)'} — ${t.url}`);
@@ -1579,6 +2044,8 @@ export function createNovaBrowser({
     pressKey: (key) => current().pressKey(key),
     nav: (opts) => current().nav(opts),
     waitFor: (opts) => current().waitFor(opts),
+    batch: (steps) => current().batch(steps),
+    evalReadOnly: (script) => current().evalReadOnly(script),
     tabs: (opts) => current().tabs(opts),
     close: async () => { await Promise.all([chromiumEngine.close(), camofoxEngine.close()]); },
   };

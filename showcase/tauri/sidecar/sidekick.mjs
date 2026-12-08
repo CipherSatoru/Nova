@@ -38,7 +38,7 @@ import { isCorrection, isRogueVoiceTranscript, isStopCommand, shouldPromoteInter
 import { ASSISTANT_NAME } from './brand.mjs';
 import { createHermesAgent, hermesInfo, hermesRunnable, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
 import { createHermesBridge } from './hermes-bridge.mjs';
-import { CUSTOM_PROVIDERS, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, getModelsForProviderCustom, getModelsForProviderCustomAsync, getAuthStorageKeysCustom, normalizeCustomBaseUrl, registerCustomProviders } from './custom-providers.mjs';
+import { CUSTOM_PROVIDERS, NVIDIA_VISION_PREFERRED, seesImagesCustom, getCustomProvider, getCustomModels, customProviderLabels, customKeyCards, getModelsForProviderCustom, getModelsForProviderCustomAsync, getAuthStorageKeysCustom, normalizeCustomBaseUrl, registerCustomProviders } from './custom-providers.mjs';
 import { clearLocalCache, isLocalBundleCached, pocketStatus, prefetchLocal, POCKET_LANGUAGES, CLOUD_LANGUAGES, CLOUD_VOICES } from './pocketvoice.mjs';
 import { storeVoiceSample, removeVoiceSample } from './voicesample.mjs';
 import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, LIVE_MODELS, liveModelOf, liveVoiceOf, setLiveModel, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
@@ -715,6 +715,29 @@ const modelName = (id, provider = config.provider) => (id === HERMES_MODEL ? `${
   ?? getCustomModels(provider).find((m) => m.id === id)?.name
   ?? CUSTOM_PROVIDERS.flatMap((p) => getCustomModels(p.value)).find((m) => m.id === id)?.name
   ?? id;
+const isVision = (p, id) => (getCustomProvider(p) ? seesImagesCustom(p, id) : seesImages(p, id));
+function pickBestVisionModel() {
+  // 1. Respect explicit user choice on the Browser subagent slot first.
+  const bp = parseSpec(config.crew?.browser);
+  if (bp && crewRunnable(bp.provider, bp.model)) return pickOf(bp.provider, bp.model, 'sub_browser');
+  // 2. Prefer NVIDIA NIM Vision models when NVIDIA is connected (fast, high-accuracy visual grounding).
+  if (signedIn.get('nvidia')) {
+    for (const id of NVIDIA_VISION_PREFERRED) {
+      if (canRun('nvidia', id)) return pickOf('nvidia', id, 'sub_browser');
+    }
+    const anyNv = runnable('nvidia').find((m) => isVision('nvidia', m.id));
+    if (anyNv) return pickOf('nvidia', anyNv.id, 'sub_browser');
+  }
+  // 3. Otherwise prefer the current default model if it supports images, else best connected vision model.
+  if (config.provider && config.model && canRun(config.provider, config.model) && isVision(config.provider, config.model)) {
+    return pickOf(config.provider, config.model, 'sub_browser');
+  }
+  for (const p of ['gemini', 'anthropic', 'openai', 'kilocode', 'local', ...MENU_PROVIDERS]) {
+    const m = runnable(p).find((x) => isVision(p, x.id));
+    if (m) return pickOf(p, m.id, 'sub_browser');
+  }
+  return null;
+}
 const pickOf = (provider, model, slot) => ({ provider, model, spec: `${provider}:${model}`, slot });
 const defaultSpecPick = () => { const d = defaultPick ?? { provider: config.provider, model: config.model }; return pickOf(d.provider, d.model, 'default'); };
 /** The default, then the backups they set, in order: the models a request falls back through. */
@@ -1006,6 +1029,8 @@ function anim(name, args = {}) {
     case 'browser_hover': return { tool: 'look', variant: 'window', label: 'hovering in Nova Browser', detail: String(args.text ?? (args.ref != null ? `#${args.ref}` : 'element')).slice(0, 24) };
     case 'browser_select': return { tool: 'write', variant: 'edit', label: 'selecting in Nova Browser', detail: String(args.option ?? args.value ?? 'option').slice(0, 24) };
     case 'browser_drag': return { tool: 'write', variant: 'edit', label: 'dragging in Nova Browser', detail: 'element' };
+    case 'browser_batch': return { tool: 'write', variant: 'edit', label: 'running steps in Nova Browser', detail: `${Array.isArray(args.steps) ? args.steps.length : ''} steps`.trim() };
+    case 'browser_eval': return { tool: 'read', variant: 'search', label: 'inspecting', detail: 'Nova Browser' };
     case 'browser_nav': return { tool: 'web', variant: 'fetch', label: 'navigating', detail: String(args.action ?? 'page') };
     case 'browser_wait': return { tool: 'look', variant: 'window', label: 'waiting on', detail: String(args.text ?? args.selector ?? 'Nova Browser').slice(0, 24) };
     case 'browser_type': return { tool: 'write', variant: 'edit', label: 'typing in Nova Browser', detail: String(args.label ?? 'field').slice(0, 24) };
@@ -1092,7 +1117,7 @@ When you write as ${userName} (an email, a message, a post, a form answer), soun
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
 Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word: write it, show it, then wait.
 You can really help: you are a deeply capable, self-aware, autonomous engineering, research, and desktop assistant. Follow Think -> Plan -> See -> Act -> Verify on every non-trivial task so your output is top quality and never sloppy!
-- Visual web & browser tasks: ALWAYS use your own dedicated visible Nova Browser (browser_open, browser_snapshot, browser_click, browser_hover, browser_select, browser_drag, browser_type, browser_scroll, browser_key, browser_nav, browser_wait, browser_tabs, browser_handoff). Every snapshot stamps Set-of-Marks numbered badges [1], [2]... directly onto the screenshot AND indexes iframes & Shadow DOM so clicks land with pinpoint accuracy. It keeps logins/cookies persistently across sessions (never forgets them unless you explicitly call browser_tabs action "clear_data"), never hijacks ${userName}'s personal browser or OS mouse, captures live screenshots + console errors, and lets ${userName} help anytime (call browser_handoff for logins/2FA/CAPTCHAs).
+- Visual web & browser tasks: ALWAYS use your own dedicated visible Nova Browser (browser_open, browser_snapshot, browser_click, browser_hover, browser_select, browser_drag, browser_batch, browser_eval, browser_type, browser_scroll, browser_key, browser_nav, browser_wait, browser_tabs, browser_handoff). Every snapshot stamps color-coded Set-of-Marks numbered badges [1], [2]... plus 1:1 CSS-pixel coordinate rulers and pruned Accessibility/game-board data so clicks and drags land with pinpoint accuracy. For multi-step browser tasks (multi-page workflows, forms, playing games like Lichess), delegate to send_agent with type "browser" (or subagent "browser") so your dedicated vision Browser subagent executes cleanly without cluttering chat. Nova Browser keeps logins/cookies persistently across sessions (never forgets them unless you explicitly call browser_tabs action "clear_data"), never hijacks ${userName}'s personal browser or OS mouse, captures live screenshots + console errors, and lets ${userName} help anytime (call browser_handoff for logins/2FA/CAPTCHAs).
 - Visual verification for games, websites & GUIs: whenever you build or modify a website, UI, or HTML5/Canvas game, serve it locally and inspect it visually in Nova Browser (browser_open) to verify layout, visuals, gameplay, and ZERO console errors before calling it done! On Linux, whenever you build or test a native desktop GUI or Pygame/SDL/Godot game, launch and visually play-test it inside your own isolated visible Nova Virtual Desktop (desktop_open, desktop_run, desktop_screenshot, desktop_click, desktop_type with hold_ms, desktop_act for drag/scroll/batch) with 1:1 pixel ruler coordinates and zero OS cursor conflict.
 - Instant inline images & videos: when ${userName} asks "show me a monkey", "show me a photo of X", or "play this video", call show_media to pop up a crisp full-color image or playable video right on screen without opening a browser!
 - Coding, research, files & system: search the web (web_search) and read pages (web_fetch, with offset to read on), explore codebases first (find_files, search_files, read_file), make surgical edits (edit_file), create files (write_file), run builds/tests (run_command with cwd and timeout_sec)${HANDS_OK ? ', and work desktop apps when needed (read_window, act_in_app)' : ''}. Never claim you can't code when tools are available. Whether editing/commands are allowed right now is in <live-state>.
@@ -1116,7 +1141,7 @@ let frontNow = ''; // set just before each request (whereNow)
 const crewLine = () => { const t = crewText(crewNow(), (sp) => modelName(sp.model), config.delegate); return t ? `${t}\n` : ''; };
 // live: for a Live call, with its own Voice line, and the facts the last Classic request used are left alone.
 // Other apps in a call: one-shot actions stay here; a long task goes to an operator agent on Classic's model (agents.mjs).
-const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again). Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
+const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.\n- Browser in this call: for a quick single-page open use browser_open and give ONE short spoken reply (never repeat yourself). For ANY multi-step web task (playing chess on Lichess, multi-click apps, forms, logging in or browsing several pages), delegate immediately via send_agent with type "browser" (or subagent "browser") and a complete brief, give ONE brief confirmation ("My browser agent's on it!"), and do NOT call browser_click/drag/snapshot directly while it runs.${HANDS_OK ? `\n- Other apps in this call: do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again). Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
 const livePrompt = (context = '', { live = false } = {}) => {
   const facts = pickFacts(context, 40), total = listFacts().length;
   if (!live) lastFactIds = facts.map((f) => f.id);
@@ -1224,9 +1249,10 @@ async function agentModel(override) {
   const named = !given && override && config.hybrid ? findModelByName(override, candidates(), defaultsByProvider()) : null;
   if (!given && override && config.hybrid && !named) throw new Error(`I can't use "${override}": it isn't signed in here, or I don't know it. Ask ${userName} which model to use.`);
   const h = hybridActive() ? pickHeavy(['agents'], config.heavy, runnableSpec) : null;
-  const gp = given ? parseSpec(given.spec) : null;
+  const gp = given?.spec ? parseSpec(given.spec) : null;
+  const visionPick = given?.agentType === 'browser' && !gp ? pickBestVisionModel() : null;
   // Their own words win: a model they named this turn beats the one picked for the specialist.
-  const want = named ? pickOf(named.provider, named.model, null) : turnNamed ?? (gp ? pickOf(gp.provider, gp.model, given.slot) : null) ?? (h ? pickOf(h.provider, h.model, 'agents') : null);
+  const want = named ? pickOf(named.provider, named.model, null) : turnNamed ?? (gp ? pickOf(gp.provider, gp.model, given.slot) : null) ?? visionPick ?? (h ? pickOf(h.provider, h.model, 'agents') : null);
   // A subagent set to Codex runs on the Codex CLI with its own sign-in (codex.mjs): nothing to look up here, no backups.
   if (want?.provider === 'codex') {
     if (!codexState.ok) throw new Error(`${codexState.reason} (Codex is picked for this subagent on the Subagents page in ${PANEL}.)`);
@@ -1750,6 +1776,9 @@ function startLiveVision() {
   send({ type: 'live_stream', on: true });
   const tick = async () => {
     if (!liveCall.open || liveFrameBusy) return;
+    // Don't stream periodic desktop JPEG frames while Gemini Live is actively speaking/running tools or while Nova Browser is open — avoids triggering extra/double Live responses!
+    if (liveCall.busy?.()) return;
+    if (await Promise.resolve(browser.isOpen?.()).catch(() => false)) return;
     liveFrameBusy = true;
     try {
       const r = await shellCall({ type: 'live_frame' }, 4000);
@@ -2874,7 +2903,7 @@ function panelState() {
         signedIn: !!oauthOn.get(p), keySaved: !!keyOn.get(p),
         // Kimi and Xiaomi: which kind of key is being added (plan or pay-per-token).
         kinds: meta && keyKinds(meta).length > 1 ? keyKinds(meta).map(([id, label, billing]) => ({ id, label, billing })) : null,
-        models: on ? runnable(p).map((mm) => ({ id: mm.id, name: mm.name, levels: mm.supportsThinking ? levelsOf(p, mm.id) : [] })) : [],
+        models: on ? runnable(p).map((mm) => ({ id: mm.id, name: mm.name, vision: isVision(p, mm.id), levels: mm.supportsThinking ? levelsOf(p, mm.id) : [] })) : [],
       };
     }),
     // The Model page's local rows: each server, connected or not, and why its models aren't in the menu.
@@ -2912,7 +2941,7 @@ function panelState() {
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && (config.voice || config.wakeWord) && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
     } : null,
-    sound: !!config.sound, actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
+    sound: !!config.sound, actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', codex: { ...codexState, models: codexModels(codexState) }, crew: [...SUBAGENTS.filter((s) => s.id === 'browser'), ...SUBAGENTS.filter((s) => s.id !== 'browser')].map((s) => { const c = activeCrew(config.crew, crewRunnable, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); const autoVis = s.id === 'browser' ? (pickBestVisionModel()?.spec ?? '') : ''; return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '', autoUses: autoVis }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, secondBrain: brainState(), gameMode: HANDS_OK ? config.gameSidebar !== false : null,
     login: login.supported ? { on: login.on } : null,
     update: { available: update.available, installing: update.installing, checking: update.checking, result: update.result, page: update.page, done: update.done },
     intro: !!intro,
