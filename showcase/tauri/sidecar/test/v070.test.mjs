@@ -171,7 +171,8 @@ if (findBrowserBinary() && process.platform !== 'win32') {
   } finally {
     await browser.close();
     server.close();
-    await fsp.rm(profileDir, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 250));
+    await fsp.rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }).catch(() => {});
   }
 }
 
