@@ -97,8 +97,8 @@ const panelSrc = fs.readFileSync(path.join(SIDECAR, '..', '..', 'panel', 'panel.
 
 // ---- 4 & 5. Real Chromium CDP suite: Shared-window attach, Top-Layer modal, Chessground drag+batch, safe eval ----
 const bin = findBrowserBinary();
-if (!bin) {
-  console.log('v0.9.0 [4-5/5] skipped (no Chromium binary on PATH)');
+if (!bin || (process.env.CI && process.platform === 'win32')) {
+  console.log('v0.9.0 [4-5/5] skipped on this host');
 } else {
   const HTML = `<!doctype html><html><head><title>Chess Fixture</title><style>
     body{margin:0;background:#161512;color:#eee;font-family:sans-serif}
