@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createNovaBrowser, ensureNovaBrowserDesktopEntry, findBrowserBinary } from '../browser.mjs';
 import { NVIDIA_VISION_PREFERRED, VISION_ID_RE, getCustomModels, seesImagesCustom } from '../custom-providers.mjs';
 import { AGENT_TYPES, agentSystem, toolsFor } from '../agents.mjs';
@@ -18,7 +19,7 @@ import { SUBAGENTS } from '../subagents.mjs';
 import { SLOTS } from '../effort.mjs';
 import { SLOW_TOOLS } from '../tools.mjs';
 
-const SIDECAR = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const SIDECAR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const browserSrc = fs.readFileSync(path.join(SIDECAR, 'browser.mjs'), 'utf8');
 const sidekickSrc = fs.readFileSync(path.join(SIDECAR, 'sidekick.mjs'), 'utf8');
 const liveBrainSrc = fs.readFileSync(path.join(SIDECAR, 'livebrain.mjs'), 'utf8');
@@ -268,7 +269,7 @@ if (!bin) {
     await b1.close().catch(() => {});
     server.close();
     await new Promise((r) => setTimeout(r, 250));
-    fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 });
+    try { fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }); } catch {}
   }
 }
 
