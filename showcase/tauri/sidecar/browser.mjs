@@ -439,6 +439,8 @@ export function createNovaBrowser({
         throw new Error('No Chromium-based browser found (install Chrome, Chromium, Brave, or Edge, or set NOVA_BROWSER_BIN).');
       }
       fs.mkdirSync(profileDir, { recursive: true });
+      const activePortFile = path.join(profileDir, 'DevToolsActivePort');
+      try { fs.unlinkSync(activePortFile); } catch {}
       const args = [
         '--remote-debugging-port=0',
         `--user-data-dir=${profileDir}`,
@@ -447,8 +449,8 @@ export function createNovaBrowser({
         '--no-default-browser-check',
         '--disable-features=Translate',
         '--disable-popup-blocking',
-        ...(headless ? ['--headless=new', '--disable-gpu'] : ['--new-window']),
-        ...(process.platform === 'linux' && process.getuid?.() === 0 ? ['--no-sandbox'] : []),
+        ...(headless ? ['--headless=new', '--disable-gpu', '--disable-dev-shm-usage', '--no-sandbox'] : ['--new-window']),
+        ...(!headless && process.platform === 'linux' && (process.getuid?.() === 0 || process.env.CI) ? ['--no-sandbox'] : []),
         'about:blank',
       ];
       const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -460,14 +462,34 @@ export function createNovaBrowser({
         }
       });
       const wsBrowser = await new Promise((resolve, reject) => {
-        let buf = '';
-        const timer = setTimeout(() => reject(new Error('Nova Browser took too long to start.')), 15_000);
-        child.on('error', (e) => { clearTimeout(timer); reject(e); });
-        child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`Nova Browser exited early (${code}). ${buf.slice(-240)}`)); });
+        let buf = '', done = false;
+        const finish = (err, port) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          clearInterval(poll);
+          if (err) reject(err); else resolve(port);
+        };
+        const timer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch {}
+          finish(new Error(`Nova Browser took too long to start. ${buf.slice(-240)}`));
+        }, 15_000);
+        // Poll DevToolsActivePort (essential on Windows where GUI Chrome detaches stderr, and fallback on Linux/macOS).
+        const poll = setInterval(() => {
+          try {
+            if (fs.existsSync(activePortFile)) {
+              const first = fs.readFileSync(activePortFile, 'utf8').trim().split(/\r?\n/)[0];
+              const port = Number(first);
+              if (Number.isInteger(port) && port > 0) finish(null, port);
+            }
+          } catch {}
+        }, 100);
+        child.on('error', (e) => finish(e));
+        child.on('exit', (code) => finish(new Error(`Nova Browser exited early (${code}). ${buf.slice(-240)}`)));
         child.stderr.on('data', (d) => {
           buf += d.toString('utf8');
           const m = buf.match(/DevTools listening on ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\//);
-          if (m) { clearTimeout(timer); resolve(Number(m[1])); }
+          if (m) finish(null, Number(m[1]));
         });
       });
       debugPort = wsBrowser;
