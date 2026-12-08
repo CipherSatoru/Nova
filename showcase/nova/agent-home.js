@@ -21,7 +21,7 @@
   if (typeof document === 'undefined') return;
 
   const css = `
-.ah-col { position: fixed; left: 0; top: 0; z-index: 5; width: 300px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; will-change: transform; }
+.ah-col { position: fixed; left: 0; top: 0; z-index: 5; width: 320px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; will-change: transform; }
 .ah, .ahs { --ink: #e8fffa; --ink-2: #b4d8d1; --ink-3: #8ab8b0; --accent: #78ffe2; --line-hi: #2f7c74; --line-hot: #4fbfa9; --note: #e9a196;
   --s: 2px; --ease: cubic-bezier(.2, .8, .2, 1);
   --notch: polygon(
@@ -52,14 +52,38 @@
 .ah-row.fade.shut { transition: grid-template-rows .18s var(--ease); }
 .ah-row-in { min-height: 0; overflow: hidden; }
 .ah-row + .ah-row .ah-row-in { border-top: 1px solid #0f2725; }
-.ah-line { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; padding: 8px 6px 8px 12px; }
+.ah-line { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; padding: 8px 6px 8px 12px; cursor: pointer; transition: background-color .12s var(--ease); }
+.ah-line:hover { background: rgba(120, 255, 226, .06); }
 /* desktop.html pins every canvas (position: fixed, grab cursor): keep the minis in their row's flow. */
 .ah-mini, .ahs-mini { position: static; pointer-events: none; will-change: auto; }
 .ah-mini { width: 32px; height: 32px; display: block; }
 .ah-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.ah-title { font-size: 13px; line-height: 1.35; font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ah-title-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.ah-title { font-size: 13px; line-height: 1.35; font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+.ah-chev { font-size: 10px; color: var(--ink-3); flex: none; transition: transform .16s var(--ease), color .12s var(--ease); }
+.ah-row.expanded .ah-chev, .ahs.expanded .ah-chev { transform: rotate(90deg); color: var(--accent); }
 .ah-status { font-size: 11px; line-height: 1.35; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ah-row[data-state="failed"] .ah-status { color: var(--note); }
+/* Live Agent Inspector & Steering Drawer (Antigravity-style: click any agent to watch live steps & steer it). */
+.ah-insp { display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition: grid-template-rows .18s var(--ease), opacity .16s var(--ease), visibility 0s linear .18s; }
+.ah-insp.open { grid-template-rows: 1fr; opacity: 1; visibility: visible; transition: grid-template-rows .18s var(--ease), opacity .16s var(--ease), visibility 0s; }
+.ah-insp-in { min-height: 0; overflow: hidden; }
+.ah-insp-pad { padding: 4px 12px 10px 14px; border-top: 1px dashed #123634; display: flex; flex-direction: column; gap: 7px; }
+.ah-meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-size: 10px; color: var(--ink-3); }
+.ah-pill { padding: 1px 6px; background: #0c2729; border: 1px solid #1d4e4a; color: var(--ink-2); max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ah-brief { margin: 0; font-size: 10.5px; line-height: 1.4; color: var(--ink-2); background: rgba(12, 39, 41, .55); padding: 5px 7px; border-left: 2px solid var(--line-hi); max-height: 54px; overflow-y: auto; overflow-wrap: anywhere; }
+.ah-trace { list-style: none; margin: 0; padding: 4px 6px; max-height: 140px; overflow-y: auto; background: rgba(3, 12, 14, .85); border: 1px solid #123331; display: flex; flex-direction: column; gap: 4px; font-size: 10.5px; line-height: 1.35; }
+.ah-trace li { display: flex; gap: 6px; align-items: flex-start; color: var(--ink-2); overflow-wrap: anywhere; }
+.ah-trace .t-dot { flex: none; font-weight: 700; color: var(--accent); }
+.ah-trace li.err .t-dot, .ah-trace li.err { color: var(--note); }
+.ah-trace li.bus .t-dot { color: #7cd8ff; }
+.ah-trace li.steer .t-dot { color: #ffd166; }
+.ah-steer { display: flex; gap: 6px; align-items: center; }
+.ah-input { flex: 1; min-width: 0; height: 26px; box-sizing: border-box; padding: 0 8px; background: #06181a; border: 1.5px solid #245f59; color: var(--ink); font: 400 11px/1.2 "Martian Mono", "Nova Arabic", ui-monospace, Menlo, monospace; outline: none; }
+.ah-input:focus { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(120, 255, 226, .28); }
+.ah-input::placeholder { color: #5b8781; }
+.ah-actions { display: flex; gap: 6px; align-items: center; justify-content: space-between; }
+.ah-sent { font-size: 10px; color: var(--accent); min-height: 1.2em; }
 .ah-x, .ahs-x { all: unset; box-sizing: border-box; width: 26px; height: 26px; display: grid; place-items: center; color: var(--ink-3); cursor: pointer; flex: none; transition: color .12s var(--ease), background-color .12s var(--ease); }
 .ah-x:hover, .ahs-x:hover { color: var(--ink); background: #0d2a2a; }
 .ah-x:active, .ahs-x:active { color: var(--ink); background: #12302e; }
@@ -98,7 +122,8 @@
 .ahs { opacity: 0; transition: opacity .26s ease-out; }
 .ahs.on { opacity: 1; transition-duration: .22s; animation: ahs-in .22s var(--ease); }
 @keyframes ahs-in { from { transform: translateX(16px); } }
-.ahs-head { display: flex; align-items: center; gap: 8px; padding: 6px 6px 4px 10px; }
+.ahs-head { display: flex; align-items: center; gap: 8px; padding: 6px 6px 4px 10px; cursor: pointer; }
+.ahs-head:hover { background: rgba(120, 255, 226, .06); }
 .ahs-mini { width: 24px; height: 24px; flex: none; display: block; }
 .ahs-title { flex: 1; min-width: 0; font-size: 13px; line-height: 1.35; font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ahs-out, .ahs-need { margin: 2px 0 0; padding: 0 14px; font-size: 11px; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -167,6 +192,44 @@
   const flights = new Set();
   let hatch = null;
   const send = (msg) => api.send?.(msg);
+  const setTyping = (on) => { try { window.__TAURI__?.core?.invoke?.('set_typing', { on: !!on }); } catch {} };
+  const fmtElapsed = (ms) => {
+    const s = Math.max(0, Math.round((ms || 0) / 1000));
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+  };
+  const renderTrace = (ul, trace = [], fallback = '') => {
+    ul.innerHTML = '';
+    const items = Array.isArray(trace) && trace.length ? trace : (fallback ? [{ kind: 'plan', detail: fallback }] : [{ kind: 'plan', detail: 'Starting up…' }]);
+    for (const it of items.slice(-18)) {
+      const li = mk('li', it.ok === false ? 'err' : it.kind === 'bus' ? 'bus' : it.kind === 'steer' ? 'steer' : '');
+      const sym = it.ok === false ? '✕' : it.kind === 'bus' ? '⇄' : it.kind === 'steer' ? '➜' : it.kind === 'plan' ? '◆' : it.kind === 'retry' ? '↻' : '•';
+      const dot = mk('span', 't-dot', sym);
+      const txt = mk('span', null, `${it.detail || it.name || ''}${it.ms && it.ms >= 800 ? ` (${(it.ms / 1000).toFixed(1)}s)` : ''}`);
+      li.append(dot, txt);
+      ul.append(li);
+    }
+    ul.scrollTop = ul.scrollHeight;
+  };
+  const makeSteerForm = (id, placeholder, onSent) => {
+    const form = mk('form', 'ah-steer');
+    const input = mk('input', 'ah-input');
+    input.type = 'text'; input.placeholder = placeholder; input.maxLength = 1500;
+    input.setAttribute('aria-label', placeholder);
+    const btn = mk('button', 'ah-chip yes', 'Send');
+    btn.type = 'submit';
+    input.addEventListener('focus', () => setTyping(true));
+    input.addEventListener('blur', () => setTyping(false));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const msg = input.value.trim();
+      if (!msg) return;
+      send({ type: 'agent_steer', id, message: msg });
+      input.value = '';
+      onSent?.(msg);
+    });
+    form.append(input, btn);
+    return { form, input };
+  };
   const sizeCanvas = (c, css) => { const d = dpr(); c.width = css * d; c.height = css * d; c.style.width = c.style.height = `${css}px`; return d; };
 
   // ---------- rows ----------
@@ -194,7 +257,8 @@
   function makeRow(a) {
     const el = mk('li', 'ah-row shut'), inner = mk('div', 'ah-row-in'), line = mk('div', 'ah-line');
     const mini = mk('canvas', 'ah-mini'); mini.setAttribute('aria-hidden', 'true');
-    const text = mk('div', 'ah-text'), title = mk('span', 'ah-title'), status = mk('span', 'ah-status');
+    const text = mk('div', 'ah-text'), titleRow = mk('div', 'ah-title-row'), title = mk('span', 'ah-title'), chev = mk('span', 'ah-chev', '▸'), status = mk('span', 'ah-status');
+    titleRow.append(chev, title);
     const x = mk('button', 'ah-x'); x.type = 'button';
     x.innerHTML = `<span class="no" aria-hidden="true">${X_SVG}</span><span class="yes" aria-hidden="true">Confirm</span>`;
     x.setAttribute('aria-pressed', 'false');
@@ -203,9 +267,33 @@
     yes.type = no.type = 'button';
     const askIn = mk('div', 'ah-ask-in'), askPad = mk('div', 'ah-ask-pad');
     btns.append(yes, no); askPad.append(q, btns); askIn.append(askPad); ask.append(askIn);
-    text.append(title, status); line.append(mini, text, x); inner.append(line, ask); el.append(inner);
-    const row = { id: a.id, el, mini, ctx: mini.getContext('2d'), title, status, x, ask, q, yes, no, agent: a, pose: 'work', poseAt: now(), hidden: false, seed: Math.random() * 6 };
+    // Antigravity-style Live Inspector & Steering Drawer
+    const insp = mk('div', 'ah-insp'), inspIn = mk('div', 'ah-insp-in'), inspPad = mk('div', 'ah-insp-pad');
+    const meta = mk('div', 'ah-meta'), traceEl = mk('ul', 'ah-trace'), sentNote = mk('span', 'ah-sent');
+    const { form: steerForm } = makeSteerForm(a.id, 'Add instruction or steer…', (msg) => {
+      sentNote.textContent = 'Sent to agent ✓';
+      setTimeout(() => { if (sentNote.textContent === 'Sent to agent ✓') sentNote.textContent = ''; }, 2400);
+      row.agent = { ...row.agent, trace: [...(row.agent.trace || []), { kind: 'steer', detail: `You: ${msg}` }] };
+      renderTrace(traceEl, row.agent.trace);
+    });
+    const actions = mk('div', 'ah-actions');
+    const folderBtn = mk('button', 'ah-chip', 'Folder'); folderBtn.type = 'button';
+    folderBtn.addEventListener('click', (e) => { e.stopPropagation(); send({ type: 'agent_folder', id: a.id }); });
+    actions.append(folderBtn, sentNote);
+    inspPad.append(meta, traceEl, steerForm, actions);
+    inspIn.append(inspPad); insp.append(inspIn);
+    text.append(titleRow, status); line.append(mini, text, x); inner.append(line, ask, insp); el.append(inner);
+    const row = { id: a.id, el, mini, ctx: mini.getContext('2d'), title, status, x, ask, q, yes, no, insp, meta, traceEl, expanded: false, agent: a, pose: 'work', poseAt: now(), hidden: false, seed: Math.random() * 6 };
     row.d = sizeCanvas(mini, 32);
+    line.addEventListener('click', (e) => {
+      if (e.target.closest?.('.ah-x')) return;
+      row.expanded = !row.expanded;
+      el.classList.toggle('expanded', row.expanded);
+      insp.classList.toggle('open', row.expanded);
+      if (row.expanded) paintInspector(row);
+      rects = null;
+      setTimeout(place, 200);
+    });
     x.addEventListener('click', () => {
       if (row.agent.state === 'failed') { send({ type: 'agent_dismiss', id: row.id }); removeRow(row, 'stop'); return; }
       if (armed !== row) { arm(row); return; }
@@ -227,11 +315,18 @@
     paint(row);
     return row;
   }
+  function paintInspector(row) {
+    const a = row.agent;
+    row.meta.innerHTML = '';
+    const pills = [a.sub || a.type, a.model ? a.model.split(':').slice(1).join(':') : null, a.turns ? `${a.turns} turns` : null, fmtElapsed(a.workMs)].filter(Boolean);
+    for (const p of pills) row.meta.append(mk('span', 'ah-pill', p));
+    renderTrace(row.traceEl, a.trace, a.state === 'failed' ? a.reason : (a.step || 'Working…'));
+  }
   function paint(row) {
     const a = row.agent;
     row.el.dataset.state = a.state;
     row.title.textContent = a.title;
-    row.title.title = a.title;
+    row.title.title = `${a.title} — click to inspect or add instructions`;
     if (!row.x.disabled || a.state === 'failed') row.status.textContent = statusOf(a);
     row.status.title = row.status.textContent;
     const failed = a.state === 'failed';
@@ -241,6 +336,7 @@
     const waiting = a.state === 'waiting' && !!a.ask;
     if (waiting) { row.q.textContent = a.ask.question; row.yes.disabled = row.no.disabled = false; }
     row.ask.classList.toggle('open', waiting);
+    if (row.expanded) paintInspector(row);
     const pose = failed ? 'fail' : waiting ? 'wait' : 'work';
     if (pose !== row.pose && row.pose !== 'done' && row.pose !== 'stop') { row.pose = pose; row.poseAt = now(); }
     countLine();
@@ -321,14 +417,35 @@
     for (const s of shelves.filter((s) => s.id === a.id)) closeShelf(s, false);
     const el = mk('section', 'ahs'), inner = mk('div', 'ahs-in');
     el.setAttribute('role', 'region'); el.setAttribute('aria-label', `What the agent did: ${a.title}`);
-    const headEl = mk('div', 'ahs-head'), mini = mk('canvas', 'ahs-mini'), title = mk('span', 'ahs-title', a.title), x = mk('button', 'ahs-x');
-    // Its title, then what it did in one line (the whole of it on hover), never a growing block.
-    mini.setAttribute('aria-hidden', 'true'); title.title = a.title;
+    const headEl = mk('div', 'ahs-head'), mini = mk('canvas', 'ahs-mini'), chev = mk('span', 'ah-chev', '▸'), title = mk('span', 'ahs-title', a.title), x = mk('button', 'ahs-x');
+    // Its title, then what it did in one line (click header to inspect full report/trace & send follow-up instructions!).
+    mini.setAttribute('aria-hidden', 'true'); title.title = `${a.title} — click to inspect or add follow-up instructions`;
     x.type = 'button'; x.innerHTML = X_SVG; x.setAttribute('aria-label', `Close ${a.title}`);
-    headEl.append(mini, title, x);
+    headEl.append(mini, chev, title, x);
     inner.append(headEl);
     if (a.result?.outcome) { const o = mk('p', 'ahs-out', a.result.outcome); o.title = a.result.outcome; inner.append(o); }
     if (a.result?.needs_you) { const n = mk('p', 'ahs-need', `Needs you: ${a.result.needs_you}`); n.title = n.textContent; inner.append(n); }
+    // Click shelf header to inspect full report/trace and send follow-up instructions to continue this agent.
+    const sInsp = mk('div', 'ah-insp'), sInspIn = mk('div', 'ah-insp-in'), sInspPad = mk('div', 'ah-insp-pad');
+    if (a.result?.report) sInspPad.append(mk('p', 'ah-brief', a.result.report));
+    const sTrace = mk('ul', 'ah-trace');
+    renderTrace(sTrace, a.trace, a.result?.outcome || 'Completed');
+    const sSent = mk('span', 'ah-sent');
+    const { form: sForm } = makeSteerForm(a.id, 'Follow up or add instructions…', () => {
+      sSent.textContent = 'Continuing agent ✓';
+      setTimeout(() => closeShelf(shelf, false), 500);
+    });
+    sInspPad.append(sTrace, sForm, sSent);
+    sInspIn.append(sInspPad); sInsp.append(sInspIn);
+    inner.append(sInsp);
+    headEl.addEventListener('click', (e) => {
+      if (e.target.closest?.('.ahs-x')) return;
+      const open = !sInsp.classList.contains('open');
+      el.classList.toggle('expanded', open);
+      sInsp.classList.toggle('open', open);
+      rects = null;
+      setTimeout(place, 200);
+    });
     const files = a.result?.files ?? [], shown = files.length > 6 ? files.slice(0, 5) : files;
     const tiles = [];
     if (files.length) {
@@ -522,7 +639,7 @@
   R.homeRects = () => visibleRects();
   // Top right of the screen this overlay is on, inside its safe area; again when it moves to another screen.
   const place = () => {
-    const [x, y] = R.agentHomePlace([col.offsetWidth || 300, col.offsetHeight], R.safe, [innerWidth, innerHeight]);
+    const [x, y] = R.agentHomePlace([col.offsetWidth || 320, col.offsetHeight], R.safe, [innerWidth, innerHeight]);
     col.style.transform = `translate(${x}px, ${y}px)`;
     // A short screen: the oldest shelves go rather than running off its bottom.
     const room = innerHeight - (R.safe?.bottom ?? 0) - INSET - y;

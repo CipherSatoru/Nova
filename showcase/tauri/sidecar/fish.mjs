@@ -48,7 +48,7 @@ export async function fishAccount(key, { fetchImpl = fetch, timeout = 6000 } = {
  * of onEnd when it fails (heard = whether any audio had arrived, so a caller can retry on another model).
  */
 export class FishVoice {
-  constructor({ key, voice = DEFAULT_VOICE, model = FISH_MODELS[0], rate = RATE, WebSocketImpl = globalThis.WebSocket, onAudio, onEnd, onError, openTimeout = 6000, audioTimeout = 8000 }) {
+  constructor({ key, voice = DEFAULT_VOICE, model = FISH_MODELS[0], rate = RATE, WebSocketImpl = globalThis.WebSocket, onAudio, onEnd, onError, openTimeout = 6000, audioTimeout = 15000 }) {
     Object.assign(this, { key, voice, model, rate, WebSocketImpl, onAudio, onEnd, onError, openTimeout, audioTimeout });
     this.queue = []; // encoded messages waiting for the socket to open
     this.state = 'new'; // new → opening → open → ending → done
@@ -71,33 +71,42 @@ export class FishVoice {
       if (this.state === 'done') return;
       this.state = this.state === 'ending' ? 'ending' : 'open';
       this.clear();
-      ws.send(encode({ event: 'start', request: startRequest(this.voice, this.rate) }));
-      for (const m of this.queue.splice(0)) ws.send(m);
+      try {
+        ws.send(encode({ event: 'start', request: startRequest(this.voice, this.rate) }));
+        for (const m of this.queue.splice(0)) ws.send(m);
+      } catch (e) { return this.fail(e); }
       if (this.said) this.arm(this.audioTimeout, 'Fish Audio stopped sending audio');
     };
     ws.onmessage = (e) => {
       if (this.state === 'done') return;
+      if (typeof e.data === 'string') {
+        try { const err = JSON.parse(e.data); if (err?.error || err?.message) this.fail(new Error(`Fish Audio: ${err.error ?? err.message}`)); } catch {}
+        return;
+      }
       let m;
       try { m = decode(new Uint8Array(e.data)); } catch { return; }
       if (m.event === 'audio' && m.audio?.length) {
-        this.heard = true;
-        // Audio is flowing: after the last sentence, keep watching until it finishes; before that, the gap until
-        // the next sentence is the model thinking (or a tool running), which can be long and is fine.
-        if (this.state === 'ending') this.arm(this.audioTimeout, 'Fish Audio stopped sending audio'); else this.clear();
-        this.onAudio?.(this.whole(m.audio));
+        const pcm = this.whole(m.audio);
+        if (pcm.length) {
+          this.heard = true;
+          if (this.state === 'ending') this.arm(this.audioTimeout, 'Fish Audio stopped sending audio'); else this.clear();
+          this.onAudio?.(pcm);
+        }
       } else if (m.event === 'finish') {
         if (m.reason === 'error') return this.fail(new Error('Fish Audio could not finish speaking'));
         this.finish();
       } else if (m.event === 'error') this.fail(new Error(`Fish Audio: ${m.error ?? 'error'}`));
     };
     ws.onerror = () => this.fail(new Error(this.heard ? 'Fish Audio connection dropped' : 'Could not reach Fish Audio'));
-    ws.onclose = () => { if (this.state !== 'done') this.fail(new Error('Fish Audio closed the connection')); };
+    ws.onclose = (e) => { if (this.state !== 'done') this.fail(new Error(`Fish Audio closed the connection${e?.code ? ` (${e.code})` : ''}`)); };
     return this;
   }
 
   send(msg) {
     const m = encode(msg);
-    if (this.state === 'open' || (this.state === 'ending' && this.ws?.readyState === 1)) this.ws.send(m); else this.queue.push(m);
+    if (this.state === 'open' || (this.state === 'ending' && this.ws?.readyState === 1)) {
+      try { this.ws.send(m); } catch (e) { this.fail(e); }
+    } else this.queue.push(m);
   }
 
   say(text) {

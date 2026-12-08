@@ -145,7 +145,7 @@ export class StudioVoice {
   end() {
     if (this.state === 'done' || this.ending) return;
     this.ending = true;
-    if (this.state === 'new') { this.state = 'done'; this.onEnd?.(); return; } // nothing was said
+    if (this.queue.length === 0 && this.sent === 0 && !this.busy) { this.finish(); return; } // nothing was said
     this.pump();
   }
 
@@ -157,7 +157,8 @@ export class StudioVoice {
     if (text == null) { if (this.ending) this.finish(); return; }
     this.busy = true;
     this.limit = this.sent++ ? this.sentenceTimeout : this.firstSentenceTimeout;
-    this.ws.send(JSON.stringify({ text, ...(this.voice ? { voice: this.voice } : {}) }));
+    try { this.ws.send(JSON.stringify({ text, ...(this.voice ? { voice: this.voice } : {}) })); }
+    catch { return this.fail('closed'); }
     this.arm(this.limit, 'timeout');
   }
 

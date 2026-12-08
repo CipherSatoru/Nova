@@ -1439,8 +1439,50 @@
     ];
   }
 
+  // ---------------------------------------------------------------- vault
+  function vaultPage() {
+    const entries = state.vault ?? [];
+    const draft = (ui.vaultDraft ??= { service: '', accountLabel: 'personal', domain: '', username: '', password: '', notes: '' });
+    const showAdd = !!ui.vaultAdd;
+    const addForm = showAdd ? el('div', { className: 'add-form', style: 'display:flex;flex-direction:column;gap:8px;padding:10px 0' },
+      el('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px' },
+        el('input', { className: 'px field', placeholder: 'Service (e.g. GitHub)', value: draft.service, 'data-k': 'vault_service', on: { input: (e) => { draft.service = e.target.value; } } }),
+        el('input', { className: 'px field', placeholder: 'Account label (personal, work…)', value: draft.accountLabel, 'data-k': 'vault_label', on: { input: (e) => { draft.accountLabel = e.target.value; } } })),
+      el('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px' },
+        el('input', { className: 'px field', placeholder: 'Website domain (github.com)', value: draft.domain, 'data-k': 'vault_domain', on: { input: (e) => { draft.domain = e.target.value; } } }),
+        el('input', { className: 'px field', placeholder: 'Username or email', value: draft.username, 'data-k': 'vault_user', on: { input: (e) => { draft.username = e.target.value; } } })),
+      el('input', { className: 'px field', type: 'password', placeholder: 'Password or secret token', value: draft.password, 'data-k': 'vault_pass', on: { input: (e) => { draft.password = e.target.value; } } }),
+      el('input', { className: 'px field', placeholder: 'Notes (optional, e.g. 2FA app)', value: draft.notes, 'data-k': 'vault_notes', on: { input: (e) => { draft.notes = e.target.value; } } }),
+      el('div', { className: 'row-btns' },
+        btn('Save encrypted', () => {
+          if (!draft.service.trim() && !draft.domain.trim()) return;
+          send({ type: 'panel_vault_save', ...draft });
+          ui.vaultDraft = { service: '', accountLabel: 'personal', domain: '', username: '', password: '', notes: '' };
+          ui.vaultAdd = false;
+          render();
+        }, { primary: true, k: 'vault_save_btn' }),
+        btn('Cancel', () => { ui.vaultAdd = false; render(); }, { k: 'vault_cancel_btn' }))) : null;
+    const { box, nav } = paged('vault', entries, (e) => el('li', { className: 'acct' },
+      el('div', { className: 'setting' },
+        el('span', { className: 'acct-name' },
+          `${e.service} · ${e.accountLabel}`,
+          el('small', { className: 'wrap', textContent: `${e.username || '(token)'}${e.domain ? ` · ${e.domain}` : ''}${e.notes ? ` · ${e.notes}` : ''} · ••••••••` })),
+        el('span', { className: 'row-btns' },
+          armed('Remove', 'Confirm', `vault_del:${e.id}`, `vault_del:${e.id}`, `Remove ${e.service} (${e.accountLabel})`)))),
+    { label: 'Credential Vault', empty: 'No passwords saved yet. Add one here, or let Nova ask to save it when you sign in.' });
+    return [
+      el('div', { className: 'group paged' },
+        el('div', { className: 'ghead' },
+          el('h2', {}, 'Vault', el('span', { className: 'n', textContent: String(entries.length) })),
+          el('p', { className: 'wrap', textContent: 'AES-256-GCM encrypted passwords & accounts (key stored in your OS keychain). Supports multiple accounts per site.' })),
+        showAdd ? addForm : el('div', { style: 'padding:4px 0 8px' }, btn('Add account', () => { ui.vaultAdd = true; render('vault_service'); }, { primary: true, k: 'vault_add_btn' })),
+        box),
+      foot(null, nav),
+    ];
+  }
+
   // ---------------------------------------------------------------- render
-  const PANES = { home, memory, abilities: abilitiesPage, model: modelPage, appearance: appearancePage, speaking: speakingPage, listening: listeningPage, shortcuts: shortcutsPage, general: generalPage, secondbrain: secondBrainPage, whatsnew: whatsNewPage };
+  const PANES = { home, memory, abilities: abilitiesPage, vault: vaultPage, model: modelPage, appearance: appearancePage, speaking: speakingPage, listening: listeningPage, shortcuts: shortcutsPage, general: generalPage, secondbrain: secondBrainPage, whatsnew: whatsNewPage };
   // focusKey: what to focus after (a data-k, or an element id); otherwise whatever had focus keeps it.
   function render(focusKey, animate = false) {
     if (!state) return;

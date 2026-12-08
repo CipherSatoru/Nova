@@ -839,17 +839,20 @@
             else if (q.size === 2 && q.life > 0.45) { put(gx, gy, q.lvl); put(gx - 1, gy, q.lvl - 1); put(gx + 1, gy, q.lvl - 1); put(gx, gy - 1, q.lvl - 1); put(gx, gy + 1, q.lvl - 1); }
             else put(gx, gy, q.lvl);
           }
-          if (pose?.mode === 'think' && form !== 'cursor') {
-            // Dedicated thinking halo: three softly orbiting luminous thought pips above Nova's head.
-            for (let i = 0; i < 3; i++) {
-              const ang = t * 2.1 + (i * Math.PI * 2) / 3;
-              const px = Math.round((bx + Math.cos(ang) * R * 0.68) / P);
-              const py = Math.round((by - R * 1.24 + Math.sin(ang) * R * 0.16) / P);
-              const bright = Math.sin(t * 3.8 - i * 1.2) > 0.15 ? L : Math.max(1, L - 1);
-              put(px, py, bright);
-              if (bright === L) put(px + 1, py, Math.max(1, L - 2));
-            }
+          let thinkHalo = null;
+          if (pose?.mode === 'think') {
+            thinkHalo = { bx, by, R, t, cursor: form === 'cursor' };
+            // Expand dirty cell bounds so core.js never clips the luminous 2D orbital thinking halo + glow.
+            const haloPadX = Math.ceil((R * 1.42 + 22) / P);
+            const haloTop = Math.ceil((R * 1.55 + 24) / P);
+            const haloBot = Math.ceil((R * 0.7 + 16) / P);
+            const hcx = Math.round(bx / P), hcy = Math.round(by / P);
+            dx0 = Math.min(dx0, Math.max(0, hcx - haloPadX));
+            dx1 = Math.max(dx1, Math.min(gw - 1, hcx + haloPadX));
+            dy0 = Math.min(dy0, Math.max(0, hcy - haloTop));
+            dy1 = Math.max(dy1, Math.min(gh - 1, hcy + haloBot));
           }
+          self._thinkHalo = thinkHalo;
           if (act && act.a > 0.18 && act.a < act.dur - 0.15 && !plug?.calm?.()) {
             const icon = { wave: 'heart', hype: 'bolt', remind: act.a % 1.2 < 0.6 ? 'excl' : 'clock', upset: 'anger', motivate: 'flame' }[A];
             const side = A === 'remind' && hands[0].x > hands[1].x - R ? -1 : 1;
@@ -883,7 +886,7 @@
           // A fingerprint of the picture: the lit cells, where the patch sits and the glide offset. NaN (never equal)
           // whenever something is also drawn outside the grid or the CRT effect is playing.
           let sig = NaN;
-          if (clear && pd && !performing && !crtXform() && !mo && (!plug || plug.quiet?.())) {
+          if (clear && pd && !performing && !self._thinkHalo && !crtXform() && !mo && (!plug || plug.quiet?.())) {
             let h = 2166136261 ^ (rect[0] * 73856093) ^ (rect[1] * 19349663) ^ (rect[2] * 83492791) ^ rect[3];
             for (let y = pd[1] * K; y < pd[3] * K; y++) for (let i = y * IW + pd[0] * K, e = y * IW + pd[2] * K; i < e; i++) h = Math.imul(h ^ u32[i], 16777619);
             const glide = !!m.drive && pres.state === 'shown';
@@ -951,6 +954,56 @@
               const r = P * (0.6 + 1.6 * crt.dot);
               ctx.shadowColor = glow; ctx.shadowBlur = P * 6 * crt.dot; ctx.globalAlpha = Math.min(1, crt.dot * 1.4); ctx.fillStyle = hot;
               ctx.fillRect(bx - r, by - r, r * 2, r * 2);
+            }
+            ctx.restore();
+          }
+          // Dedicated thinking halo: unmistakable, sleek 2D-canvas orbital ring (visible on both light and dark wallpapers).
+          if (self._thinkHalo && (!crt || crt.sx > 0.01)) {
+            const { bx: hx, by: hy, R: hR, t: ht, cursor: isCur } = self._thinkHalo;
+            const pulse = 0.84 + 0.16 * Math.sin(ht * 3.2);
+            const cy = isCur ? hy : hy - hR * 1.02;
+            const rx = isCur ? Math.max(14, hR * 1.28) : Math.max(24, hR * 0.96);
+            const ry = isCur ? Math.max(14, hR * 1.28) : Math.max(9, hR * 0.30);
+            ctx.save();
+            ctx.translate(hx, cy);
+            if (!isCur) ctx.rotate(Math.sin(ht * 0.9) * 0.09);
+            // 1. Soft dark contrast backing ring so the teal halo pops cleanly over bright/white windows too.
+            ctx.beginPath();
+            ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+            ctx.strokeStyle = 'rgba(3, 16, 20, 0.72)';
+            ctx.lineWidth = isCur ? 5 : Math.max(5.5, hR * 0.12);
+            ctx.stroke();
+            // 2. Luminous cyan-teal orbital ring with crisp glow.
+            ctx.beginPath();
+            ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+            ctx.shadowColor = '#78ffe2';
+            ctx.shadowBlur = isCur ? 10 : 14;
+            ctx.strokeStyle = `rgba(120, 255, 226, ${(0.88 * pulse).toFixed(3)})`;
+            ctx.lineWidth = isCur ? 2.2 : Math.max(2.4, hR * 0.055);
+            ctx.stroke();
+            // 3. Three orbiting luminous energy orbs with smooth fading comet tails.
+            const orbCount = isCur ? 2 : 3;
+            const orbR = isCur ? 2.8 : Math.max(3.6, hR * 0.082);
+            for (let i = 0; i < orbCount; i++) {
+              const ang = ht * 2.4 + (i * Math.PI * 2) / orbCount;
+              // Fading comet trail behind each orb
+              for (let s = 5; s >= 1; s--) {
+                const ta = ang - s * 0.14;
+                const tx = Math.cos(ta) * rx, ty = Math.sin(ta) * ry;
+                ctx.beginPath();
+                ctx.arc(tx, ty, orbR * (1 - s * 0.13), 0, Math.PI * 2);
+                ctx.shadowBlur = 6;
+                ctx.fillStyle = `rgba(120, 255, 226, ${((0.55 - s * 0.09) * pulse).toFixed(3)})`;
+                ctx.fill();
+              }
+              // Bright core orb
+              const oxp = Math.cos(ang) * rx, oyp = Math.sin(ang) * ry;
+              ctx.beginPath();
+              ctx.arc(oxp, oyp, orbR, 0, Math.PI * 2);
+              ctx.shadowColor = '#b8fff0';
+              ctx.shadowBlur = 12;
+              ctx.fillStyle = '#ebfffb';
+              ctx.fill();
             }
             ctx.restore();
           }

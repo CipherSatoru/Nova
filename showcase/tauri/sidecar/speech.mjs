@@ -134,7 +134,7 @@ export function speakable(text) {
     .replace(/<?\b(?:https?:\/\/|www\.)\S+/gi, (u) => u.match(/[.,!?;:)>]*$/)[0].replace(/>/g, '')) // bare URLs (keep the full stop)
     .replace(/`([^`]*)`/g, (_, c) => (c.length > 24 || /[/\\{}();=<>]|^\S+\.[a-z0-9]{1,5}$/i.test(c) ? '' : c)) // code: short words only
     .replace(/(\*\*|__|\*|~~)(?=\S)([^*~]*?\S)\1/g, '$2') // bold, italic, strike
-    .replace(/(?:^|\s)(?:~|\/)?(?:[\w.-]+\/){2,}[\w-]*(?:\.\w+)*/g, ' ') // file paths (the sentence's full stop stays)
+    .replace(/(?:^|\s)(?:~\/|\/|\.\/)(?:[\w.-]+\/)+[\w-]*(?:\.\w+)*/g, ' ') // file paths (preserves dates like 12/08/2026 and slash words like yes/no/maybe)
     .replace(/\[([^\]]{1,40})\]/g, (m, inner, at, all) => (IS_CUE.test(m) || (LOOSE.test(m) && SENTENCE_START.test(all.slice(0, at))) ? m.toLowerCase() : inner)) // voice cues stay; [placeholders] lose their brackets (Fish would act them out)
     .replace(/[\s\S]+/, mathWords)
     .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, '')
@@ -142,7 +142,8 @@ export function speakable(text) {
     .replace(/\s+([,.!?;:])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
-  return /[\p{L}\p{N}]/u.test(s.replace(CUE, '')) ? s : '';
+  const stripped = s.replace(CUE, '').replace(LOOSE, '');
+  return /[\p{L}\p{N}]/u.test(stripped) ? s : '';
 }
 
 // VoiceStudio's first chunk (early): cut at the first clause break or sentence end that is EARLY_MIN characters in,
@@ -191,6 +192,9 @@ export class SpeechText {
 
   /** Before a tool call and at the end of a turn: say what's there even without a sentence end. */
   flush() { this.drain(true); }
+
+  /** Reset buffered text & markdown line state cleanly between tool turns so post-tool replies are never skipped. */
+  clear() { this.buf = ''; this.atLineStart = true; this.skip = false; this.fence = false; }
 
   out(s) {
     if (this.capped) return;

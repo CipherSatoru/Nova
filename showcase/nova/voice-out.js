@@ -9,7 +9,7 @@
   // pauses (a tool running) don't count; it eases back after a reply with none late. Elsewhere it stays LEAD.
   const ADAPT = !!window.NOVA_LINUX, MAX_LEAD = 0.42, JITTER = 0.65;
   let lead = LEAD, late = false;
-  let ac = null, out = null, meter = null, buf = null, id = null, endAt = 0, live = [], lv = 0;
+  let ac = null, out = null, meter = null, buf = null, id = null, endAt = 0, nativeEndAt = 0, live = [], lv = 0;
   let onUnavailable = null, blockedReported = false, blockedHits = 0;
   // How fast the voice talks (characters a second), learned from each whole reply: its audio length against how much
   // text it said. Drawings pace their marks to it (ink.js).
@@ -23,6 +23,8 @@
   const isOver = (x) => { over.add(x); if (over.size > 20) over.delete(over.values().next().value); };
 
   const ctx = () => {
+    // Recover cleanly if OS sleep/wake or Bluetooth switch closed the AudioContext.
+    if (ac && ac.state === 'closed') { ac = null; out = null; meter = null; live = []; endAt = 0; }
     if (!ac) {
       // Fish sends 44.1 kHz; a context at the same rate avoids resampling every chunk (older WebKit can't set it).
       // Gemini's 24 kHz chunks say their own rate and are resampled as they play.
@@ -31,9 +33,16 @@
         out = ac.createGain();
         meter = ac.createAnalyser(); meter.fftSize = 512; buf = new Float32Array(meter.fftSize);
         out.connect(meter); meter.connect(ac.destination);
+        ac.onstatechange = () => {
+          if (ac?.state === 'running') blockedHits = 0;
+          else if ((ac?.state === 'interrupted' || ac?.state === 'suspended') && live.length) {
+            const p = ac.resume();
+            if (p?.catch) p.catch(() => {});
+          }
+        };
       } catch {
         ac = null;
-        if (!blockedReported && onUnavailable) { blockedReported = true; onUnavailable(); }
+        if (ADAPT && !blockedReported && onUnavailable) { blockedReported = true; onUnavailable(); }
         return null;
       }
     }
@@ -54,50 +63,69 @@
 
   const stop = () => {
     if (id) isOver(id);
-    id = null; endAt = 0;
+    id = null; endAt = 0; nativeEndAt = 0;
     if (!ac || !live.length) return;
     const t = ac.currentTime, old = live; live = [];
+    if (ac.state !== 'running') {
+      // AudioContext clock is frozen when suspended; disconnect & stop immediately so zombie chunks can't burst out later.
+      for (const s of old) { try { s.disconnect(); } catch {} try { s.stop(0); } catch {} }
+      return;
+    }
     out.gain.cancelScheduledValues(t); out.gain.setValueAtTime(out.gain.value, t); out.gain.linearRampToValueAtTime(0, t + 0.04);
     for (const s of old) { try { s.stop(t + 0.05); } catch { /* not started */ } }
   };
 
   const play = (m) => {
-    const a = ctx();
-    if (!a) return;
-    if (a.state !== 'running') {
-      blockedHits++;
-      if (blockedHits >= 3 && !blockedReported && onUnavailable) {
-        blockedReported = true;
-        onUnavailable();
+    try {
+      const sampleRate = m.rate || 44100;
+      const fresh = m.id !== id;
+      if (fresh) { stop(); id = m.id; secs = 0; sched = []; if (!late) lead = Math.max(LEAD, lead * 0.75); late = false; }
+      if (m.mute) {
+        // Track wall-clock playback duration while Linux native audio (pw-cat/paplay/aplay) plays, so playing()/finished()
+        // don't fire prematurely and trigger auto-listen self-interruption while Nova is still talking!
+        const estSamples = Math.floor(((m.pcm?.length || 0) * 3) / 8);
+        const durMs = (estSamples / Math.max(8000, sampleRate)) * 1000;
+        const nowMs = Date.now();
+        nativeEndAt = Math.max(nativeEndAt, nowMs + 120) + durMs;
+        secs += durMs / 1000;
       }
-    } else {
-      blockedHits = 0;
-    }
-    const fresh = m.id !== id;
-    if (fresh) { stop(); id = m.id; secs = 0; sched = []; if (!late) lead = Math.max(LEAD, lead * 0.75); late = false; }
-    // If native fallback already took over because WebAudio stayed suspended, keep WebAudio silent so queued chunks
-    // never suddenly burst out on top of paplay/aplay if AudioContext resumes later.
-    const gainTarget = (m.mute || (blockedReported && a.state !== 'running')) ? 0 : 1;
-    const b = pcm(m.pcm, m.rate || 44100), s = a.createBufferSource();
-    s.buffer = b; s.connect(out);
-    const now = a.currentTime;
-    // A new reply fades in over 30 ms (a replaced reply's tail never plays at full level). Don't duck mid-reply if
-    // live briefly emptied between chunks, which causes audible clicks on streamed audio.
-    if (fresh) {
-      out.gain.cancelScheduledValues(now);
-      out.gain.setValueAtTime(0, now);
-      if (gainTarget > 0) out.gain.linearRampToValueAtTime(gainTarget, now + 0.03);
-    } else if (gainTarget === 0) {
-      out.gain.cancelScheduledValues(now);
-      out.gain.setValueAtTime(0, now);
-    }
-    const gap = endAt ? now - endAt : 0; // > 0: what was queued has already played out
-    let cushion = LEAD;
-    if (ADAPT && gap > 0 && gap < JITTER) { late = true; lead = Math.min(MAX_LEAD, lead + 0.04); cushion = lead; }
-    const at = Math.max(endAt, now + cushion);
-    s.start(at); endAt = at + b.duration; secs += b.duration; sched.push([at, b.duration]);
-    live.push(s);
-    s.onended = () => { live = live.filter((x) => x !== s); };
+      const a = ctx();
+      if (!a) return;
+      if (a.state !== 'running') {
+        blockedHits++;
+        if (ADAPT && blockedHits >= 3 && !blockedReported && onUnavailable) {
+          blockedReported = true;
+          onUnavailable();
+        }
+      } else {
+        blockedHits = 0;
+      }
+      // Only silence WebAudio when sidecar confirmed native fallback (m.mute) or Linux WebAudio stayed suspended.
+      const gainTarget = (m.mute || (ADAPT && blockedReported && a.state !== 'running')) ? 0 : 1;
+      const b = pcm(m.pcm, sampleRate), s = a.createBufferSource();
+      s.buffer = b; s.connect(out);
+      const now = a.currentTime;
+      if (fresh) {
+        out.gain.cancelScheduledValues(now);
+        out.gain.setValueAtTime(0, now);
+        if (gainTarget > 0) out.gain.linearRampToValueAtTime(gainTarget, now + 0.03);
+      } else if (gainTarget === 0) {
+        out.gain.cancelScheduledValues(now);
+        out.gain.setValueAtTime(0, now);
+      } else if (out.gain.value < 0.05) {
+        // Recover volume smoothly if AudioContext resumed mid-reply!
+        out.gain.cancelScheduledValues(now);
+        out.gain.setValueAtTime(out.gain.value, now);
+        out.gain.linearRampToValueAtTime(gainTarget, now + 0.025);
+      }
+      const gap = endAt ? now - endAt : 0; // > 0: what was queued has already played out
+      let cushion = LEAD;
+      if (ADAPT && gap > 0 && gap < JITTER) { late = true; lead = Math.min(MAX_LEAD, lead + 0.04); cushion = lead; }
+      const at = Math.max(endAt, now + cushion);
+      s.start(at); endAt = at + b.duration; if (!m.mute) secs += b.duration; sched.push([at, b.duration]);
+      live.push(s);
+      s.onended = () => { live = live.filter((x) => x !== s); };
+    } catch { /* never crash __novaHost on malformed audio chunk or closed AudioContext */ }
   };
 
   R.voiceOut = {
@@ -115,7 +143,7 @@
       }
       if (m.pcm) play(m);
     },
-    playing: () => !!ac && ac.state === 'running' && live.length > 0 && ac.currentTime < endAt + 0.05,
+    playing: () => (!!ac && ac.state === 'running' && live.length > 0 && ac.currentTime < endAt + 0.05) || (nativeEndAt > Date.now()),
     cps: () => rate,
     // The feeling in what's being said right now (null: none, or nothing playing).
     feel() {

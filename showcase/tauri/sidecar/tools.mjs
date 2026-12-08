@@ -268,7 +268,7 @@ export function oneYesNoAtATime(ask) {
   };
 }
 
-export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, onControl = null, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Nova isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null }) {
+export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, onControl = null, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Nova isn\'t running.' }), workdir = HOME, fileDir = () => '', readOnly = () => [], own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, rememberAllow = true, jobs = null, skills = null, vault = null, evolution = null }) {
   // Relative paths (and run_command) start in workdir: ~/Nova for the chat, its own folder for an agent.
   // fileDir: where the file tools' relative paths and run_command start instead, when set (the chat's second brain,
   // secondbrain.mjs), so `grep x _context/…` finds the same notes read_file does. Its read-only folders still hold.
@@ -1832,6 +1832,120 @@ A drawing stays until the user clears it or the window changes; your next drawin
       name: 'forget_skill', description: 'Delete a learned skill that is wrong or that the user asks you to forget.',
       parameters: z.object({ name: z.string().min(1).max(60) }),
       execute: async ({ name }) => { const s = await deleteSkill(name); if (!s) throw new Error(`No skill called "${name}".`); skills.changed?.(null); return `Removed the skill ${s.slug}.`; },
+    }] : []),
+    ...(vault ? [{
+      name: 'vault_lookup',
+      description: `Look up saved accounts in ${userName}'s encrypted Credential Vault by website domain, service name, or account label (e.g. "personal", "work", "github.com"). Returns ONLY account IDs, service, domain, account labels, and usernames (NEVER raw passwords). If multiple accounts exist for the same service, ask ${userName} which account to use before filling. If no matching credential is saved, ask ${userName} for the credential AND ask whether to save it in the Vault (and under what account label like "personal" or "work") so you never have to ask again.`,
+      parameters: z.object({
+        query: z.string().max(120).optional().describe('Website URL, domain, service name, or username to search for (leave empty to list all saved accounts).'),
+        service: z.string().max(80).optional(),
+        domain: z.string().max(120).optional(),
+        account_label: z.string().max(48).optional().describe('Optional label to distinguish multiple accounts, e.g. "personal" or "work".'),
+      }),
+      execute: async ({ query, service, domain, account_label }) => {
+        const list = (query || service || domain || account_label)
+          ? await vault.lookup({ query, service, domain, accountLabel: account_label })
+          : await vault.list();
+        if (!list.length) {
+          return `No saved account matched in the Credential Vault. Ask ${userName} for the login credentials and ask if they'd like you to save them to the Vault (with a label like "personal" or "work") via vault_save.`;
+        }
+        const lines = list.map((e) => `- id=${e.id} | ${e.service} [${e.accountLabel}]${e.domain ? ` (${e.domain})` : ''} | user=${e.username || '(none)'}${e.notes ? ` | notes: ${e.notes}` : ''}`);
+        const note = list.length > 1
+          ? `\nMultiple accounts matched! Confirm with ${userName} which account label to use (unless they already specified), then call vault_fill with that exact id.`
+          : `\nUse vault_fill(id="${list[0].id}") in Nova Browser to fill this login securely without ever printing the password.`;
+        return `Saved Vault accounts:\n${lines.join('\n')}${note}`;
+      },
+    }, {
+      name: 'vault_save',
+      description: `Save or update a login/password in ${userName}'s AES-256-GCM encrypted Credential Vault (distinguishing multiple accounts on the same service via account_label like "personal", "work", "school"). Always confirm with ${userName} before saving, and NEVER repeat the raw password back in chat.`,
+      parameters: z.object({
+        service: z.string().min(1).max(80).describe('Service or site name, e.g. "GitHub", "Google", "Lichess".'),
+        account_label: z.string().min(1).max(48).default('default').describe('Label to distinguish multiple accounts for the same service (e.g. "personal", "work", "alt").'),
+        username: z.string().max(160).describe('Username or email address.'),
+        password: z.string().min(1).max(500).describe('Password or secret token to encrypt and store.'),
+        domain: z.string().max(120).optional().describe('Website domain like "github.com".'),
+        notes: z.string().max(240).optional().describe('Optional non-secret note (e.g. "uses authenticator app").'),
+      }),
+      execute: async ({ service, account_label, username, password, domain, notes }, ctx) => {
+        if (!(await confirm(`Save ${service} (${account_label}${username ? ` · ${username}` : ''}) to Nova's encrypted Vault?`, ctx))) {
+          throw new Error('Cancelled: did not save to Vault.');
+        }
+        const saved = await vault.save({ service, domain, accountLabel: account_label, username, password, notes });
+        vault.changed?.();
+        return `Saved ${saved.service} [${saved.accountLabel}] (${saved.username || 'token'}) to Nova's encrypted Credential Vault (id=${saved.id}). Password is encrypted at rest and never logged.`;
+      },
+    }, {
+      name: 'vault_fill',
+      description: `Securely fill a login form in Nova Browser using an encrypted Credential Vault entry id (from vault_lookup). Types the username and decrypted password directly into the browser without EVER exposing the password in chat, speech, or logs.`,
+      parameters: z.object({
+        id: z.string().min(1).max(40).describe('Vault entry id returned by vault_lookup.'),
+        username_ref: z.number().int().min(1).optional().describe('Optional Set-of-Marks ref of the username/email input (auto-detected if omitted).'),
+        password_ref: z.number().int().min(1).optional().describe('Optional Set-of-Marks ref of the password input (auto-detected if omitted).'),
+        submit: z.boolean().optional().describe('Press Enter after filling the password field (default false).'),
+      }),
+      execute: async ({ id, username_ref, password_ref, submit = false }, ctx) => {
+        const entry = await vault.getSecret(id);
+        if (!entry) throw new Error(`No Vault entry with id "${id}". Call vault_lookup first.`);
+        if (!(await confirm(`Fill ${entry.service} [${entry.accountLabel}] (${entry.username || 'saved account'}) into Nova Browser?`, ctx))) {
+          throw new Error('Cancelled: did not fill credentials.');
+        }
+        const snap = await browser.snapshot();
+        const uRef = username_ref ?? snap.elements?.find((e) => ['email', 'text', 'textbox', 'search'].includes(e.role) && /email|user|login|account|id/i.test(e.label))?.ref;
+        const pRef = password_ref ?? snap.elements?.find((e) => e.role === 'password' || /pass/i.test(e.label))?.ref;
+        const filled = [];
+        if (entry.username && uRef) {
+          await browser.type({ ref: uRef, text: entry.username, clear: true, pressEnter: false });
+          filled.push(`username (${entry.username})`);
+        }
+        if (entry.password && pRef) {
+          await browser.type({ ref: pRef, text: entry.password, clear: true, pressEnter: !!submit });
+          filled.push('password (hidden)');
+        }
+        if (!filled.length) {
+          throw new Error('Could not find visible username or password input fields on the active Nova Browser page. Call browser_snapshot and pass username_ref / password_ref explicitly.');
+        }
+        const after = await browser.snapshot();
+        return browserReply(after, `Securely filled ${filled.join(' and ')} for ${entry.service} [${entry.accountLabel}] from Vault.`);
+      },
+    }, {
+      name: 'vault_delete',
+      description: `Remove a saved account from ${userName}'s Credential Vault by id.`,
+      parameters: z.object({ id: z.string().min(1).max(40) }),
+      execute: async ({ id }, ctx) => {
+        const entry = await vault.getSecret(id);
+        if (!entry) throw new Error(`No Vault entry with id "${id}".`);
+        if (!(await confirm(`Remove ${entry.service} [${entry.accountLabel}] (${entry.username || id}) from Nova's Vault?`, ctx))) {
+          throw new Error('Cancelled.');
+        }
+        await vault.remove(id);
+        vault.changed?.();
+        return `Removed ${entry.service} [${entry.accountLabel}] from Nova's Vault.`;
+      },
+    }] : []),
+    ...(evolution ? [{
+      name: 'record_lesson',
+      description: `Record a high-signal lesson so Nova grows smarter and more accurate on future tasks. Call this whenever ${userName} gives feedback after a task (positive or corrective), or when you catch and fix a tricky bug/preference so you never repeat the mistake.`,
+      parameters: z.object({
+        domain: z.string().min(1).max(40).describe('Short area like "coding", "browser", "chess", "writing", "design", "workflow", "preferences".'),
+        trigger: z.string().min(1).max(180).describe('When this lesson applies (e.g. "React state updates in forms", "Lichess opening moves").'),
+        what_worked: z.string().max(280).optional().describe('What worked well or the exact better approach to apply next time.'),
+        avoid: z.string().max(280).optional().describe('What pitfall or sloppy mistake to avoid next time.'),
+        feedback: z.string().max(240).optional().describe(`${userName}'s feedback or key takeaway.`),
+        positive: z.boolean().optional().describe('True if reinforcing a winning approach; false if correcting a mistake.'),
+      }),
+      execute: async ({ domain, trigger, what_worked, avoid, feedback, positive = true }) => {
+        const l = evolution.recordLesson({ domain, trigger, whatWorked: what_worked, avoid, feedback, positive });
+        return `Learned lesson ${l.id} [${l.domain}]: ${l.trigger} (confidence ${l.confidence.toFixed(1)}, applied automatically on future tasks).`;
+      },
+    }, {
+      name: 'list_lessons',
+      description: 'List lessons Nova has learned from past feedback and self-improvement.',
+      parameters: z.object({}),
+      execute: async () => {
+        const list = evolution.listLessons();
+        if (!list.length) return 'No lessons learned yet.';
+        return list.slice(0, 25).map((l) => `- ${l.id} [${l.domain}] ${l.trigger}: ${[l.whatWorked && `Do: ${l.whatWorked}`, l.avoid && `Avoid: ${l.avoid}`].filter(Boolean).join(' | ')} (uses=${l.uses})`).join('\n');
+      },
     }] : []),
     ...(focus ? [{
       name: 'start_focus',

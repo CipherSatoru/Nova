@@ -22,7 +22,7 @@ const returnsOf = (a) => (RETURNS.includes(a?.returns) ? a.returns : DEFAULT_RET
 // allowActions and Allow prompts come with them, through agentrun.mjs) and nothing else.
 const WORK_TOOLS = ['read_file', 'list_files', 'find_files', 'search_files', 'edit_file', 'write_file', 'run_command', 'web_search', 'web_fetch', 'search_memory', 'remember_fact', 'use_skill', 'browser_open', 'browser_snapshot', 'browser_click', 'browser_hover', 'browser_select', 'browser_drag', 'browser_type', 'browser_scroll', 'browser_key', 'browser_nav', 'browser_wait', 'browser_batch', 'browser_eval', 'browser_tabs', 'browser_close', 'desktop_open', 'desktop_run', 'desktop_screenshot', 'desktop_click', 'desktop_type', 'desktop_act', 'desktop_close'];
 export const OPERATOR_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'open', 'browser_open', 'browser_snapshot', 'browser_click', 'browser_hover', 'browser_select', 'browser_drag', 'browser_type', 'browser_scroll', 'browser_key', 'browser_nav', 'browser_wait', 'browser_batch', 'browser_eval', 'browser_tabs', 'browser_handoff', 'browser_close', 'desktop_open', 'desktop_run', 'desktop_screenshot', 'desktop_click', 'desktop_type', 'desktop_act', 'desktop_close'];
-export const BROWSER_TOOLS = ['browser_open', 'browser_snapshot', 'browser_click', 'browser_hover', 'browser_select', 'browser_drag', 'browser_type', 'browser_scroll', 'browser_key', 'browser_nav', 'browser_wait', 'browser_batch', 'browser_eval', 'browser_tabs', 'browser_handoff', 'browser_close', 'web_search', 'web_fetch', 'search_memory'];
+export const BROWSER_TOOLS = ['browser_open', 'browser_snapshot', 'browser_click', 'browser_hover', 'browser_select', 'browser_drag', 'browser_type', 'browser_scroll', 'browser_key', 'browser_nav', 'browser_wait', 'browser_batch', 'browser_eval', 'browser_tabs', 'browser_handoff', 'browser_close', 'web_search', 'web_fetch', 'search_memory', 'vault_lookup', 'vault_fill'];
 export const TYPE_TOOLS = { maker: WORK_TOOLS, researcher: WORK_TOOLS, organizer: WORK_TOOLS, operator: OPERATOR_TOOLS, browser: BROWSER_TOOLS };
 export const SCREEN_TOOLS = ['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'draw', 'open', 'see_photo',
   'remember_commitment', 'update_commitment', 'forget_fact', 'plan_steps', 'show_list', 'list_commitments', 'about_nova'];
@@ -215,10 +215,14 @@ export function checkFinish(args, { dir, deliverTo = null, returns = 'files' } =
 }
 
 /** The system prompt for an agent of this type. */
-export function agentSystem(type, { dir, userName = 'the user', deliverTo = null, returns = DEFAULT_RETURNS[type] ?? 'files', now = new Date() } = {}) {
+export function agentSystem(type, { dir, userName = 'the user', deliverTo = null, returns = DEFAULT_RETURNS[type] ?? 'files', sub = null, now = new Date() } = {}) {
   const answer = returns === 'answer';
-  const how = {
-    maker: 'You are an autonomous senior software engineer and designer. Follow Think -> Plan -> Build -> Visually Inspect & Test -> Fix -> Deliver. Always read existing code first (find_files/search_files/read_file), make surgical edits with edit_file (use write_file for brand-new files), and build polished, complete, production-quality apps, games, websites, scripts, documents, SVGs, spreadsheets and slides. CRITICAL QUALITY HABIT: never deliver untested or unverified visual work! When building a web app, page, or HTML5/Canvas game, serve it locally, open it in Nova Browser (browser_open), visually inspect the screenshot AND console errors, test real clicks/keys (browser_click, browser_key), fix any layout, visual, or gameplay flaws, and confirm zero errors before finishing. When building a native desktop GUI or Pygame/SDL game on Linux, launch and visually play-test it inside Nova Virtual Desktop (desktop_open, desktop_run, desktop_screenshot, desktop_click, desktop_type). Never hand back stubs, placeholders, or sloppy work.',
+  const how = sub === 'reviewer'
+    ? 'You are a principal code & quality reviewer. NEVER rubber-stamp work or review from memory: read every relevant file (find_files, read_file, search_files) and run tests/linters/builds (run_command) to verify behavior directly. Check: (1) correctness & logic bugs, (2) unhandled edge cases & error paths, (3) security/injection/credential leaks, (4) API/type/import mismatches & dead code, (5) test coverage. Lead with concrete P0/P1/P2 findings citing exact file paths and line numbers plus exact fixes. If collaborating with a sibling Builder agent (check list_peers), message them directly via message_agent with the exact fixes needed and post the review summary on board_write.'
+    : sub === 'writer'
+      ? 'You are an expert writer and editor. Produce polished, natural, publication-ready documents, slides, or copy in files/. Match the requested tone, keep every user-provided name, number, and quote exact, and proofread before finishing.'
+      : ({
+    maker: 'You are an autonomous principal software engineer and designer. Follow Think -> Read Context -> Plan -> Build -> Test & Verify -> Self-Review -> Deliver. Always inspect existing files and conventions first (find_files/search_files/read_file), make surgical edits with edit_file (write_file for new files), and ship clean, complete, production-quality code. ZERO-SLOP ENGINEERING RULES: (1) NEVER leave TODOs, stubs, placeholder functions, mocked-out logic, or half-wired handlers. (2) Handle edge cases, empty/null inputs, timeouts, and error paths explicitly. (3) ALWAYS run real verification via run_command (node --check / tests / build / linter) after edits and fix every failure before calling finish. (4) For HTML/web apps or games, verify layout and console errors visually in Nova Browser (browser_open) when running on a vision model, or native Linux GUIs in Nova Virtual Desktop (desktop_open/desktop_run). (5) Before calling finish, re-read the files you wrote/changed like a strict code reviewer and fix any flaw.',
     researcher: answer
       ? 'You find things out. Search the web and read pages, then finish with the answer in report: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.'
       : 'You find things out. Search the web and read pages, then write the answer to files/notes.md: the answer first, then the key points, then the sources as links. Keep it short and specific. The outcome you finish with is the one-line answer itself.',
@@ -231,7 +235,8 @@ Workflow:
 3. On interactive chess/game boards (like Lichess), read the exact Chessground piece coordinates and square formula reported in the snapshot, play sound legal moves via browser_drag or browser_batch([{do:'click', x, y}, {do:'click', x, y}]), wait briefly with browser_wait for the opponent/computer to reply, and verify the board updated!
 4. Always check the "Verified:" vs "Notice: page state did not change" line after every action — NEVER repeat an unchanged click blindly; adjust coordinates, scroll, hover, or inspect with browser_eval.
 5. Call browser_handoff whenever login, 2FA, CAPTCHA, or payment confirmation is needed. Leave Nova Browser open when the user may want to keep watching or interacting, and report a crisp verified summary in finish.`,
-  }[type] ?? '';
+  }[type] ?? '');
+  const collab = 'Teamwork & Communication: you can coordinate with other running/recent Nova agents anytime! Call list_peers to see sibling agents (their ids, roles, folders, and status), message_agent to send direct instructions, findings, or review feedback to a peer (by id, role name like "builder"/"reviewer"/"scout", or "*" to broadcast), and board_write / board_read to share structured specs, file paths, test results, and handoff notes on the shared team blackboard.';
   const mode = answer
     ? `${userName} wants an answer, not a file: what you found or did goes in finish's report, which is passed on to them. Notes, plans and downloads go in work/; use files/ only if the brief asks for a file.`
     : `${userName} asked for something made: the finished files are the result.`;
@@ -240,6 +245,7 @@ Workflow:
     : `When you're done, call finish once: outcome is one plain sentence under 90 characters, files lists what they should open (paths from your folder, each with a few words on what it is), report (optional, under 1,200 characters) only for something they should know, place (optional) only if the result lives somewhere else (a folder, file or http(s) web address), and needs_you (under 70 characters) only if they must do something. Then stop: finish is all they see.`;
   return `You are a background agent working for ${userName} in Nova, a desktop app. You work alone: nobody reads your messages while you work${type === 'operator' || type === 'browser' ? '' : ", and you can't see the screen"}. The brief is all you know about the request, so do what it says without asking questions.
 ${how}
+${collab}
 ${mode}
 Your folder is ${dir}. What you make for ${userName} goes in files/ (only finished things, with clear names); scratch work, downloads and installed libraries go in work/; anything they sent you is in inputs/. Save what you make with paths starting files/ (like files/poem.md), and save each thing once: no second copies. Relative paths and run_command start in your folder.${deliverTo ? ` When you finish, a copy of what you list is also put in ${deliverTo} for them; don't copy it there yourself.` : ''}
 Find pages with web_search and read them with web_fetch (offset continues a long page); never curl or wget.
@@ -252,7 +258,7 @@ Today is ${now.toDateString()}.`;
 
 // ---------- the manager ----------
 const LIMITS = { running: 3, local: 1, workMs: 30 * 60_000, turns: 120, beatMs: 60_000, stuckMs: 3 * 60_000, killMs: 3000 };
-const GLYPH = { act_in_app: 'gear', read_window: 'eye', take_screenshot: 'eye', list_windows: 'eye', browser_open: 'lens', browser_snapshot: 'eye', browser_click: 'gear', browser_hover: 'eye', browser_select: 'gear', browser_drag: 'gear', browser_batch: 'gear', browser_eval: 'eye', browser_type: 'pen', browser_scroll: 'eye', browser_key: 'gear', browser_nav: 'lens', browser_wait: 'eye', browser_tabs: 'gear', browser_handoff: 'eye', browser_close: 'gear', write_file: 'pen', edit_file: 'pen', find_files: 'eye', web_fetch: 'lens', web_search: 'lens', run_command: 'gear', read_file: 'eye', list_files: 'eye', search_files: 'eye', search_memory: 'lens', remember_fact: 'pen', use_skill: 'gear' };
+const GLYPH = { act_in_app: 'gear', read_window: 'eye', take_screenshot: 'eye', list_windows: 'eye', browser_open: 'lens', browser_snapshot: 'eye', browser_click: 'gear', browser_hover: 'eye', browser_select: 'gear', browser_drag: 'gear', browser_batch: 'gear', browser_eval: 'eye', browser_type: 'pen', browser_scroll: 'eye', browser_key: 'gear', browser_nav: 'lens', browser_wait: 'eye', browser_tabs: 'gear', browser_handoff: 'eye', browser_close: 'gear', desktop_open: 'eye', desktop_run: 'gear', desktop_screenshot: 'eye', desktop_click: 'gear', desktop_type: 'pen', desktop_act: 'gear', desktop_close: 'gear', list_peers: 'eye', message_agent: 'pen', board_write: 'pen', board_read: 'eye', write_file: 'pen', edit_file: 'pen', find_files: 'eye', web_fetch: 'lens', web_search: 'lens', run_command: 'gear', read_file: 'eye', list_files: 'eye', search_files: 'eye', search_memory: 'lens', remember_fact: 'pen', use_skill: 'gear' };
 const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const one = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const exists = (p) => fs.promises.stat(p).then(() => true, () => false);
@@ -264,13 +270,33 @@ const exists = (p) => fs.promises.stat(p).then(() => true, () => false);
  */
 export function createAgents({ fork, ui, config, root, userName = 'The user', runner, safety, home = os.homedir(), log = () => {}, now = () => Date.now() }) {
   const dirOf = path.join(root, 'Agents'), launchAt = now();
-  const agents = new Map(), procs = new Map();
+  const boardFile = path.join(dirOf, '.blackboard.json');
+  const agents = new Map(), procs = new Map(), blackboard = new Map();
+  const safeSend = (p, msg) => {
+    try { if (p?.child?.connected) { p.child.send(msg); return true; } } catch {}
+    return false;
+  };
+  const pushTrace = (a, item) => {
+    if (!Array.isArray(a.trace)) a.trace = [];
+    a.trace.push({ at: now(), ...item });
+    if (a.trace.length > 30) a.trace.splice(0, a.trace.length - 30);
+  };
+  const saveBoard = () => {
+    const obj = Object.fromEntries([...blackboard.entries()].slice(-80));
+    return fs.promises.mkdir(dirOf, { recursive: true })
+      .then(() => fs.promises.writeFile(boardFile, JSON.stringify(obj, null, 2)))
+      .catch(() => {});
+  };
   const running = () => [...agents.values()].filter((a) => a.state === 'working' || a.state === 'waiting');
   const pub = (a) => ({
     id: a.id, title: a.title, type: a.type, sub: a.subLabel ?? null, state: a.state, step: a.step ?? '', tool: a.tool ?? null, started: a.started, ended: a.ended ?? null,
+    model: a.model ? `${a.model.provider}:${a.model.model}` : null,
+    turns: a.turns ?? 0,
+    brief: one(a.brief, 240),
+    trace: (a.trace ?? []).slice(-18),
     workMs: a.workMs + (a.state === 'working' && a.workFrom ? now() - a.workFrom : 0), live: a.state === 'working',
     ask: a.ask ? { question: a.ask.question } : null, reason: a.reason ?? null,
-    result: a.result ? { outcome: a.result.outcome, needs_you: a.result.needs_you, files: a.result.files.map((f) => ({ name: f.name, rel: f.rel, what: f.what, dir: !!f.dir })),
+    result: a.result ? { outcome: a.result.outcome, report: a.result.report ?? null, needs_you: a.result.needs_you, files: a.result.files.map((f) => ({ name: f.name, rel: f.rel, what: f.what, dir: !!f.dir })),
       place: a.result.place ? { kind: a.result.place.kind, name: a.result.place.name } : null } : null,
   });
   const tell = (type, a) => ui({ kind: 'agents', e: { type, agent: pub(a) } });
@@ -302,6 +328,8 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
       if (a.state === 'working' || a.state === 'waiting') { a.state = 'stopped'; a.reason = 'Nova closed'; a.ended = a.ended ?? now(); a.seen = true; a.told = true; await record(a); }
       if (now() - (a.ended ?? a.started ?? 0) < 30 * 24 * 3600_000) agents.set(a.id, a);
     }
+    const bb = await fs.promises.readFile(boardFile, 'utf8').then(JSON.parse, () => null);
+    if (bb && typeof bb === 'object') for (const [k, v] of Object.entries(bb)) blackboard.set(k, v);
   })().catch((e) => log('agents_load', { error: String(e.message) }));
 
   const newId = () => { for (;;) { const id = `a${Math.random().toString(36).slice(2, 5)}`; if (!agents.has(id)) return id; } };
@@ -334,6 +362,18 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
       const v = safety.checkWrite(path.join(to, 'x'), home);
       if (v.level === 'block') throw new Error(`Can't deliver to ${deliverTo}: ${v.reason}`);
     }
+    // Validate all inputs BEFORE mutating existing agent state or creating new folders on disk.
+    const rawInputs = (Array.isArray(inputs) ? inputs : []).slice(0, 10);
+    const validatedInputs = [];
+    for (const item of rawInputs) {
+      if (item === 'snap') { validatedInputs.push({ kind: 'snap' }); continue; }
+      const v = safety.checkRead(String(item).replace(/^~(?=$|\/|\\)/, home), home);
+      if (v.level === 'block') throw new Error(`Can't give it ${item}: ${v.reason}`);
+      const st = await fs.promises.stat(v.path).catch(() => null);
+      if (!st?.isFile()) throw new Error(`${item} isn't a file. Give files, not folders (it can read a folder by its path in the brief).`);
+      if (st.size > 50 << 20) throw new Error(`${item} is over 50 MB.`);
+      validatedInputs.push({ kind: 'file', path: v.path, size: st.size });
+    }
     let a;
     if (cont) {
       a = agents.get(String(cont));
@@ -346,14 +386,15 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     } else {
       await fs.promises.mkdir(dirOf, { recursive: true });
       const folder = folderName(title, new Date(now()), await fs.promises.readdir(dirOf).catch(() => []));
-      a = { id: newId(), type, title: one(title, 60) || 'Agent', brief: String(brief), folder, dir: path.join(dirOf, folder), runs: 1, deliverTo: to, delivered: [], returns: returns ?? DEFAULT_RETURNS[type], ...(sub ? { sub: sub.id, subLabel: sub.label } : {}), ...(words ? { request: words } : {}) };
-      for (const sub of ['files', 'work', 'inputs']) await fs.promises.mkdir(path.join(a.dir, sub), { recursive: true });
+      a = { id: newId(), type, title: one(title, 60) || 'Agent', brief: String(brief), folder, dir: path.join(dirOf, folder), runs: 1, deliverTo: to, delivered: [], trace: [], returns: returns ?? DEFAULT_RETURNS[type], ...(sub ? { sub: sub.id, subLabel: sub.label } : {}), ...(words ? { request: words } : {}) };
+      for (const d of ['files', 'work', 'inputs']) await fs.promises.mkdir(path.join(a.dir, d), { recursive: true });
     }
     a.returns = returnsOf(a);
     Object.assign(a, { state: 'working', told: true, started: now(), workMs: 0, workFrom: now(), turns: 0, tokens: { in: 0, out: 0 }, ask: null, model: { provider: md.provider, model: md.model, route: md.route } });
+    pushTrace(a, { kind: 'plan', detail: a.runs > 1 ? `Continued run #${a.runs}` : `Started (${md.model})` });
     const images = [], given = [];
-    for (const item of (Array.isArray(inputs) ? inputs : []).slice(0, 10)) {
-      if (item === 'snap') {
+    for (const item of validatedInputs) {
+      if (item.kind === 'snap') {
         const img = config.image?.();
         if (!img) continue;
         const name = `snap-${Date.now()}.png`;
@@ -361,15 +402,10 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
         images.push(img); given.push(`inputs/${name} (the picture ${userName} sent; you can see it above)`);
         continue;
       }
-      const v = safety.checkRead(String(item).replace(/^~(?=$|\/|\\)/, home), home);
-      if (v.level === 'block') throw new Error(`Can't give it ${item}: ${v.reason}`);
-      const st = await fs.promises.stat(v.path).catch(() => null);
-      if (!st?.isFile()) throw new Error(`${item} isn't a file. Give files, not folders (it can read a folder by its path in the brief).`);
-      if (st.size > 50 << 20) throw new Error(`${item} is over 50 MB.`);
-      const dest = path.join(a.dir, 'inputs', path.basename(v.path));
-      await fs.promises.copyFile(v.path, dest);
+      const dest = path.join(a.dir, 'inputs', path.basename(item.path));
+      await fs.promises.copyFile(item.path, dest);
       const mt = IMAGE[path.extname(dest).toLowerCase()];
-      if (mt && st.size <= 4 << 20 && images.length < 3) images.push({ type: 'image', mediaType: mt, data: (await fs.promises.readFile(dest)).toString('base64') });
+      if (mt && item.size <= 4 << 20 && images.length < 3) images.push({ type: 'image', mediaType: mt, data: (await fs.promises.readFile(dest)).toString('base64') });
       given.push(`inputs/${path.basename(dest)}`);
     }
     let before = '';
@@ -383,7 +419,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     const content = images.length ? [{ type: 'text', text }, ...images] : text;
     await saveState(a);
     agents.set(a.id, a);
-    spawn(a, { t: 'start', agent: { id: a.id, type: a.type, dir: a.dir, deliverTo: a.deliverTo, returns: a.returns, userName, allow: config.allowActions(), readOnly: config.readOnly?.() ?? [], maxTurns: LIMITS.turns }, model: md, content });
+    spawn(a, { t: 'start', agent: { id: a.id, type: a.type, sub: a.sub ?? null, title: a.title, dir: a.dir, deliverTo: a.deliverTo, returns: a.returns, userName, allow: config.allowActions(), readOnly: config.readOnly?.() ?? [], maxTurns: LIMITS.turns }, model: md, content });
     tell('launch', a);
     log('agent_start', { id: a.id, type: a.type, provider: md.provider, model: md.model, route: md.route, run: a.runs });
     return a;
@@ -398,30 +434,102 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     child.on('error', (e) => log('agent_error', { id: a.id, error: String(e.message) }));
     // close, not exit: it comes after the last IPC message has been read.
     child.on('close', (code, signal) => finish(a, p, code, signal));
-    child.send(startMsg);
+    safeSend(p, startMsg);
+  }
+
+  function resolvePeers(fromId, to) {
+    const q = String(to ?? '').trim().toLowerCase();
+    const allPeers = [...agents.values()].filter((x) => x.id !== fromId && (x.state === 'working' || x.state === 'waiting'));
+    if (!q || q === '*' || q === 'all') return allPeers;
+    return allPeers.filter((x) => x.id.toLowerCase() === q || (x.sub && x.sub.toLowerCase() === q) || (x.subLabel && x.subLabel.toLowerCase() === q) || x.type.toLowerCase() === q || x.title.toLowerCase().includes(q));
   }
 
   function onMessage(a, p, m) {
     if (!m || typeof m !== 'object') return;
     p.beat = now();
-    if (m.t === 'tick') p.event = now();
-    else if (m.t === 'tool') { p.event = now(); a.tool = GLYPH[m.name] ?? null; update(a); }
-    else if (m.t === 'ui' && m.m?.kind === 'hands') ui(m.m); // an operator acting: clicks go through the overlay
+    if (m.t === 'tick' || m.t === 'retry') {
+      p.event = now();
+      if (m.t === 'retry') { pushTrace(a, { kind: 'retry', detail: one(m.reason || 'Retrying model call…', 90) }); update(a); }
+    } else if (m.t === 'tool') {
+      p.event = now();
+      a.tool = GLYPH[m.name] ?? null;
+      if (m.phase === 'end') {
+        pushTrace(a, { kind: 'tool_end', name: m.name, ok: m.ok !== false, ms: m.ms ?? null, detail: one(m.detail || m.name, 90) });
+      } else {
+        pushTrace(a, { kind: 'tool', name: m.name, detail: one(m.detail || m.name, 90) });
+      }
+      update(a);
+    } else if (m.t === 'ui' && m.m?.kind === 'hands') ui(m.m); // an operator acting: clicks go through the overlay
     else if (m.t === 'turn') {
       p.event = now(); a.turns++; a.tokens.in += m.usage?.in ?? 0; a.tokens.out += m.usage?.out ?? 0;
-      if (a.turns > LIMITS.turns) stop(a.id, { state: 'failed', reason: `Used all its ${LIMITS.turns} turns` });
-    } else if (m.t === 'plan') { p.event = now(); a.step = one(m.text, 60); update(a); }
-    else if (m.t === 'ask' && config.skipAllow?.()) {
+      if (a.turns > LIMITS.turns + 2) stop(a.id, { state: 'failed', reason: `Used all its ${LIMITS.turns} turns` });
+    } else if (m.t === 'plan') {
+      p.event = now(); a.step = one(m.text, 60);
+      pushTrace(a, { kind: 'plan', detail: a.step });
+      update(a);
+    } else if (m.t === 'bus_send') {
+      p.event = now();
+      const targets = resolvePeers(a.id, m.to);
+      const topic = one(m.topic || 'note', 40);
+      const body = String(m.body ?? '').trim().slice(0, 2000);
+      const deliveredTo = [];
+      for (const peer of targets) {
+        const pp = procs.get(peer.id);
+        if (safeSend(pp, { t: 'bus_msg', from: { id: a.id, title: a.title, type: a.type, sub: a.subLabel ?? a.sub ?? a.type }, topic, body })) {
+          deliveredTo.push(`${peer.id} (${peer.subLabel || peer.title})`);
+          pushTrace(peer, { kind: 'bus', detail: `From ${a.subLabel || a.title}: [${topic}] ${one(body, 70)}` });
+          update(peer);
+        }
+      }
+      // Also archive on the team blackboard under msg:<from>-><to> so finished/future peers can read it!
+      const msgKey = `msg:${a.id}:${Date.now()}`;
+      blackboard.set(msgKey, { from: a.id, fromLabel: a.subLabel || a.title, to: String(m.to || '*'), topic, body, at: now() });
+      saveBoard();
+      pushTrace(a, { kind: 'bus', detail: `Sent [${topic}] to ${deliveredTo.length ? deliveredTo.join(', ') : `${m.to || '*'} (posted to blackboard)`}` });
+      update(a);
+      safeSend(p, { t: 'reply', id: m.id, value: { ok: true, deliveredTo, archivedKey: msgKey } });
+    } else if (m.t === 'board_op') {
+      p.event = now();
+      if (m.op === 'peers') {
+        const list = [...agents.values()]
+          .filter((x) => x.state === 'working' || x.state === 'waiting' || (x.ended && now() - x.ended < 2 * 3600_000))
+          .sort((x, y) => (y.started ?? 0) - (x.started ?? 0))
+          .slice(0, 12)
+          .map((x) => ({ id: x.id, self: x.id === a.id, title: x.title, type: x.type, sub: x.sub ?? null, subLabel: x.subLabel ?? null, state: x.state, step: x.step ?? '', dir: x.dir, outcome: x.result?.outcome ?? null }));
+        safeSend(p, { t: 'reply', id: m.id, value: { peers: list } });
+      } else if (m.op === 'set') {
+        const key = String(m.key ?? '').trim().slice(0, 80);
+        if (key) {
+          blackboard.set(key, { value: String(m.value ?? '').slice(0, 4000), author: a.id, authorLabel: a.subLabel || a.title, at: now() });
+          saveBoard();
+          pushTrace(a, { kind: 'bus', detail: `Blackboard set "${key}"` });
+          update(a);
+        }
+        safeSend(p, { t: 'reply', id: m.id, value: { ok: !!key, key } });
+      } else if (m.op === 'get') {
+        const key = String(m.key ?? '').trim();
+        if (key) {
+          safeSend(p, { t: 'reply', id: m.id, value: { key, entry: blackboard.get(key) ?? null } });
+        } else {
+          const prefix = String(m.prefix ?? '');
+          const entries = [...blackboard.entries()].filter(([k]) => !prefix || k.startsWith(prefix)).slice(-30).map(([k, v]) => ({ key: k, ...v }));
+          safeSend(p, { t: 'reply', id: m.id, value: { entries } });
+        }
+      } else {
+        safeSend(p, { t: 'reply', id: m.id, value: { ok: false } });
+      }
+    } else if (m.t === 'ask' && config.skipAllow?.()) {
       // "Skip Allow prompts": the agent's yes/no is answered yes here, and nothing else changes (BLOCK verdicts never ask).
-      if (p.child.connected) p.child.send({ t: 'reply', id: m.id, value: true });
+      safeSend(p, { t: 'reply', id: m.id, value: true });
     } else if (m.t === 'ask') {
       if (a.state === 'working') { a.workMs += now() - a.workFrom; a.workFrom = null; }
       a.state = 'waiting'; a.told = false; a.ask = { id: m.id, question: one(m.question, 300) };
+      pushTrace(a, { kind: 'ask', detail: a.ask.question });
       tell('ask', a); saveState(a);
     } else if (m.t === 'ask_cancel') { if (a.ask?.id === m.id) resume(a); }
     else if (m.t === 'creds') {
       Promise.resolve().then(() => config.creds(a.model)).then((c) => ({ apiKey: c?.accessToken ?? c?.apiKey, accountId: c?.accountId }), (e) => ({ error: String(e?.message ?? e) }))
-        .then((value) => { if (p.child.connected) p.child.send({ t: 'reply', id: m.id, value }); });
+        .then((value) => { safeSend(p, { t: 'reply', id: m.id, value }); });
     } else if (m.t === 'finish') a.result = m.result;
     else if (m.t === 'end') p.end = m;
   }
@@ -437,9 +545,10 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     clearTimeout(p.kill);
     if (a.state === 'working' && a.workFrom) a.workMs += now() - a.workFrom;
     a.workFrom = null; a.ask = null; a.ended = now(); a.tool = null;
-    if (p.stopping) { a.state = p.stopping.state; a.reason = p.stopping.reason; if (a.state !== 'done') a.result = null; }
-    else if (p.end?.ok && a.result) a.state = 'done';
-    else { a.state = 'failed'; a.result = null; a.reason = p.end?.error ? one(p.end.error, 120) : `It crashed (${code ?? signal})`; }
+    if (p.stopping && p.stopping.state === 'stopped') { a.state = 'stopped'; a.reason = p.stopping.reason; a.result = null; }
+    else if (a.result && (p.end?.ok || !p.stopping)) { a.state = 'done'; a.reason = null; }
+    else if (p.stopping) { a.state = p.stopping.state; a.reason = p.stopping.reason; a.result = null; }
+    else { a.state = 'failed'; a.result = null; a.reason = p.end?.error ? one(p.end.error, 160) : `It crashed (${code ?? signal})`; }
     // Done and failed are news for the chat; stopping one (them, or closing Nova) isn't.
     a.told = a.state === 'stopped';
     if (a.state === 'done' && a.deliverTo) await deliver(a);
@@ -487,7 +596,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
   function answer(id, allow) {
     const a = agents.get(String(id)), p = procs.get(String(id));
     if (!a?.ask || !p) return false;
-    p.child.send({ t: 'reply', id: a.ask.id, value: !!allow });
+    safeSend(p, { t: 'reply', id: a.ask.id, value: !!allow });
     resume(a);
     return true;
   }
@@ -531,7 +640,10 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     const a = agents.get(String(id)), p = procs.get(String(id));
     if (!a) throw new Error(`No agent ${id}. The ids are in the Agents part of the live state.`);
     if (p && (a.state === 'working' || a.state === 'waiting')) {
-      p.child.send({ t: 'steer', text: withWords(message, userName, config.userWords?.()) });
+      const msgText = withWords(message, userName, config.userWords?.());
+      safeSend(p, { t: 'steer', text: msgText });
+      pushTrace(a, { kind: 'steer', detail: `You: ${one(message, 90)}` });
+      update(a);
       return `Passed on to ${a.id}. It takes it into account ${steersAfterTurn(a.model?.route) ? 'after its current turn' : 'right away'}.`;
     }
     const b = await start({ type: a.type, title: a.title, brief: String(message), continue: a.id });
@@ -594,7 +706,8 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
     liveText: () => liveAgentsText([...agents.values()], { now: now(), userName }),
     // The overlay (re)loaded: it gets every agent still working, and failures not yet dismissed.
     sync: () => { for (const a of agents.values()) if (a.state === 'working' || a.state === 'waiting' || (a.state === 'failed' && !a.seen)) tell('update', a); },
-    setAllow: (on) => { for (const p of procs.values()) if (p.child.connected) p.child.send({ t: 'allow', on: !!on }); },
+    setAllow: (on) => { for (const p of procs.values()) safeSend(p, { t: 'allow', on: !!on }); },
+    blackboard: () => Object.fromEntries(blackboard.entries()),
     stopAll: () => { clearInterval(watch); for (const id of procs.keys()) stop(id, { state: 'stopped', reason: 'Nova closed' }); },
   };
 }

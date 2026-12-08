@@ -34,12 +34,12 @@ export const GEMINI_VOICES = [
   ['Achird', 'Friendly'], ['Zubenelgenubi', 'Casual'], ['Vindemiatrix', 'Gentle'], ['Sadachbia', 'Lively'], ['Sadaltager', 'Knowledgeable'], ['Sulafat', 'Warm'],
 ].map(([id, style]) => ({ id, style }));
 // Sentences being made at once. Eight at a time went through fine, but the free tier's limits aren't published.
-const MAX_IN_FLIGHT = 3;
+const MAX_IN_FLIGHT = 2;
 
 // Gemini reads its text word for word, so the Fish voice cues ("[warm] Hello") must not be in it. They're taken
 // out: the first one that's a mood or a tone becomes the sentence's style, and a sound or a pause that Gemini has an
 // inline tag for becomes that tag ("[laughing] Ha" → "<laugh> Ha"; tags from Google's speech generation docs, Nov 2026).
-const LEAD = /^\s*\[([a-z]+(?:[ ,-]+[a-z]+){0,3})\]\s*/; // a free description at the start ("[quietly proud]")
+const LEAD = /^\s*\[([a-z]+(?:[ ,-]+[a-z]+){0,3})\]\s*/i; // a free description at the start ("[quietly proud]")
 const NOT_STYLE = new Set([...VOICE_CUES.sounds, ...VOICE_CUES.effects, 'emphasis']);
 export const GEMINI_TAGS = {
   laughing: 'laugh', chuckling: 'giggle', sobbing: 'sob', 'crying loudly': 'cry', sighing: 'sigh', groaning: 'groan',
@@ -87,7 +87,7 @@ export async function geminiAccount(key, { fetchImpl = fetch, timeout = 6000 } =
  * It never says a failure is the key's fault: a 400 is also what an unknown voice gets. The speaker checks.
  */
 export class GeminiVoice {
-  constructor({ key, voice = GEMINI_DEFAULT_VOICE, model = GEMINI_MODEL, fetchImpl = fetch, onAudio, onEnd, onError, audioTimeout = 8000, maxInFlight = MAX_IN_FLIGHT }) {
+  constructor({ key, voice = GEMINI_DEFAULT_VOICE, model = GEMINI_MODEL, fetchImpl = fetch, onAudio, onEnd, onError, audioTimeout = 16000, maxInFlight = MAX_IN_FLIGHT }) {
     Object.assign(this, { key, voice, model, fetchImpl, onAudio, onEnd, onError, audioTimeout, maxInFlight });
     this.jobs = []; // one per sentence, in the order said: { text, style, chunks, state: waiting → running → done }
     this.head = 0; // the sentence whose audio is being handed on now
@@ -125,46 +125,69 @@ export class GeminiVoice {
 
   async run(job) {
     job.state = 'running';
-    const arm = () => { clearTimeout(job.timer); job.timer = setTimeout(() => this.fail(new Error('Gemini stopped sending audio')), this.audioTimeout); };
-    arm();
-    try {
-      const r = await this.fetchImpl(`${GEMINI_API}/interactions`, {
-        method: 'POST', headers: { 'x-goog-api-key': this.key, 'content-type': 'application/json' },
-        body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: [job.style, GEMINI_PACE].filter(Boolean).join(', ') })), signal: this.stopper.signal,
-      });
-      if (!r.ok) {
-        const said = (await r.text().catch(() => '')).match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/)?.[1];
-        throw Object.assign(new Error(r.status === 429 ? 'Gemini is rate limiting (the free allowance may be used up for now)' : `Gemini: ${said ?? `error ${r.status}`}`), { status: r.status });
-      }
-      const text = new TextDecoder();
-      let rest = '', got = false;
-      const line = (l) => {
-        // Server-sent events: only the "data:" lines matter ("event:" repeats what's in them; "[DONE]" ends it).
-        const s = l.replace(/^data:\s*/, '').trim();
-        if (s[0] !== '{') return;
-        let m;
-        try { m = JSON.parse(s); } catch { return; }
-        if (m.error) throw new Error(`Gemini: ${m.error.message ?? 'error'}`);
-        if (m.delta?.type !== 'audio' || !m.delta.data) return;
-        const pcm = this.whole(job, Buffer.from(m.delta.data, 'base64'));
-        if (!pcm.length) return;
-        got = true; arm();
-        job.chunks.push(pcm);
-        this.drain();
-      };
-      for await (const part of r.body) {
+    let attempt = 0;
+    const maxAttempts = 2;
+    for (;;) {
+      let attemptAbort = new AbortController();
+      const onStop = () => attemptAbort.abort();
+      this.stopper.signal.addEventListener('abort', onStop, { once: true });
+      const arm = () => { clearTimeout(job.timer); job.timer = setTimeout(() => { const err = new Error('Gemini stopped sending audio'); attemptAbort.abort(err); if (!this.heard) this.fail(err); }, this.audioTimeout); };
+      arm();
+      let got = false;
+      try {
+        const r = await this.fetchImpl(`${GEMINI_API}/interactions`, {
+          method: 'POST', headers: { 'x-goog-api-key': this.key, 'content-type': 'application/json' },
+          body: JSON.stringify(speechRequest(job.text, { voice: this.voice, model: this.model, style: [job.style, GEMINI_PACE].filter(Boolean).join(', ') })), signal: attemptAbort.signal,
+        });
+        if (!r.ok) {
+          const said = (await r.text().catch(() => '')).match(/"message"\s*:\s*"((?:\\.|[^"\\])*)"/)?.[1];
+          throw Object.assign(new Error(r.status === 429 ? 'Gemini is rate limiting (the free allowance may be used up for now)' : `Gemini: ${said ?? `error ${r.status}`}`), { status: r.status });
+        }
+        if (!r.body) throw new Error('Gemini returned an empty stream');
+        const text = new TextDecoder();
+        let rest = '';
+        const line = (l) => {
+          const s = l.replace(/^data:\s*/, '').trim();
+          if (s[0] !== '{') return;
+          let m;
+          try { m = JSON.parse(s); } catch { return; }
+          if (m.error) throw new Error(`Gemini: ${m.error.message ?? 'error'}`);
+          if (m.delta?.type !== 'audio' || !m.delta.data) return;
+          const pcm = this.whole(job, Buffer.from(m.delta.data, 'base64'));
+          if (!pcm.length) return;
+          got = true; arm();
+          job.chunks.push(pcm);
+          this.drain();
+        };
+        for await (const part of r.body) {
+          if (this.state === 'done') return;
+          const lines = (rest + text.decode(part, { stream: true })).split('\n');
+          rest = lines.pop();
+          for (const l of lines) line(l);
+        }
+        line(rest + text.decode());
+        if (!got) throw new Error('Gemini sent no audio');
+        break;
+      } catch (e) {
+        clearTimeout(job.timer);
         if (this.state === 'done') return;
-        const lines = (rest + text.decode(part, { stream: true })).split('\n');
-        rest = lines.pop();
-        for (const l of lines) line(l);
+        const err = attemptAbort.signal.reason instanceof Error ? attemptAbort.signal.reason : e;
+        const transient = !got && (!err?.status || err.status === 429 || err.status >= 500);
+        // When earlier sentences already spoke (this.heard), retry a transient mid-reply blip once then skip instead of cutting off the reply;
+        // when nothing has played yet (!this.heard), report immediately so speaker.mjs handles model/reply fallback without extra delay.
+        if (this.heard && transient && ++attempt < maxAttempts) {
+          await new Promise((res) => setTimeout(res, 350 * attempt));
+          if (this.state === 'done') return;
+          continue;
+        }
+        if (this.heard && transient) break;
+        return this.fail(err);
+      } finally {
+        clearTimeout(job.timer);
+        this.stopper.signal.removeEventListener('abort', onStop);
       }
-      line(rest);
-      if (!got) throw new Error('Gemini sent no audio');
-    } catch (e) {
-      return this.fail(e);
     }
     if (this.state === 'done') return;
-    clearTimeout(job.timer);
     job.state = 'done';
     this.pump();
     this.drain();

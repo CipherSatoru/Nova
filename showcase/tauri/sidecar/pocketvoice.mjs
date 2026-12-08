@@ -17,11 +17,34 @@ const MAX_IN_FLIGHT = 3;
 export const DEFAULT_LOCAL_THREADS = Math.max(2, Math.min(Math.floor(((os.cpus?.() || []).length || 4) / 2), 4));
 export const DEFAULT_LOW_MEMORY = (os.totalmem?.() ?? 0) > 0 && (os.totalmem?.() ?? 0) <= 18 * 1024 ** 3;
 const IDLE_UNLOAD_MS = 5 * 60_000;
+const CLOUD_TIMEOUT_MS = 25_000;
+const MAX_EMIT_BYTES = 48_000;
 let warmIdleTimer = null;
+let activeLocalStreams = 0;
+let localStreamTail = Promise.resolve();
 function bumpWarmIdle() {
   if (warmIdleTimer) clearTimeout(warmIdleTimer);
-  warmIdleTimer = setTimeout(() => { warmIdleTimer = null; clearLocalCache(); }, IDLE_UNLOAD_MS);
+  warmIdleTimer = setTimeout(() => {
+    warmIdleTimer = null;
+    if (activeLocalStreams > 0) { bumpWarmIdle(); return; }
+    clearLocalCache();
+  }, IDLE_UNLOAD_MS);
   warmIdleTimer.unref?.();
+}
+function withLocalStreamLock(fn) {
+  const prev = localStreamTail;
+  let release;
+  localStreamTail = new Promise((r) => { release = r; });
+  return prev.catch(() => {}).then(async () => {
+    activeLocalStreams++;
+    bumpWarmIdle();
+    try { return await fn(); }
+    finally {
+      activeLocalStreams = Math.max(0, activeLocalStreams - 1);
+      bumpWarmIdle();
+      release();
+    }
+  });
 }
 // Cloud streams >5x real-time: cushion the opening 280 ms against network jitter, then 160 ms slices.
 const CLOUD_FIRST_BYTES = Math.round(POCKET_RATE * 0.28) * 2;
@@ -100,7 +123,7 @@ function sessionKey(options) {
 export function loadWithRetry(PocketTTS, options, { tries = 8, wait = 1500, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   if (options.mode !== 'local') return PocketTTS.load(options);
   ensureCacheModuleJson(options.cacheDir);
-  const key = `${options.language}|${options.cacheDir || ''}`;
+  const key = sessionKey(options);
   if (loading.has(key)) return loading.get(key);
   const p = (async () => {
     cleanStaleBundleTemps(options.language, options.cacheDir);
@@ -124,16 +147,15 @@ export function loadWithRetry(PocketTTS, options, { tries = 8, wait = 1500, slee
 }
 
 /** Starts the one-time local model download in the background, so the first reply doesn't wait for it. */
-export async function prefetchLocal({ language = POCKET_LANGUAGES[0], voicePath = null, cacheDir, numThreads = DEFAULT_LOCAL_THREADS, lowMemory = DEFAULT_LOW_MEMORY, importImpl = (s) => import(s), onDone = () => {}, onError = () => {} } = {}) {
+export async function prefetchLocal({ language = POCKET_LANGUAGES[0], voicePath = null, cacheDir, numThreads = DEFAULT_LOCAL_THREADS, lowMemory = false, importImpl = (s) => import(s), onDone = () => {}, onError = () => {} } = {}) {
   try {
     const mod = await importImpl('pocket-tts');
     const PocketTTS = mod.PocketTTS || mod.default?.PocketTTS;
     if (!PocketTTS) throw new Error('pocket-tts is not installed');
     if (voicePath && fs.existsSync(voicePath)) {
       await getWarmLocal(PocketTTS, { mode: 'local', language, voice: voicePath, ...(cacheDir ? { cacheDir } : {}), numThreads, lowMemory, temperature: 0.7, lsdSteps: 1 });
-    } else {
-      const tts = await loadWithRetry(PocketTTS, { mode: 'local', language, ...(cacheDir ? { cacheDir } : {}), numThreads, lowMemory });
-      try { tts?.close?.(); } catch {}
+    } else if (typeof mod.downloadBundle === 'function') {
+      await mod.downloadBundle({ language, ...(cacheDir ? { cacheDir } : {}) });
     }
     onDone();
   } catch (e) { onError(e); }
@@ -143,11 +165,11 @@ async function getWarmLocal(PocketTTS, options) {
   const k = sessionKey(options);
   bumpWarmIdle();
   if (warmSession && warmSession.key === k) return warmSession.promise;
-  clearLocalCache();
+  if (activeLocalStreams === 0) clearLocalCache();
   const entry = { key: k, tts: null, promise: null };
   entry.promise = loadWithRetry(PocketTTS, options).then((tts) => {
     if (warmSession === entry) { entry.tts = tts; bumpWarmIdle(); }
-    else try { tts?.close?.(); } catch {}
+    else if (!warmSession || warmSession.tts !== tts) { try { tts?.close?.(); } catch {} }
     return tts;
   }, (e) => {
     if (warmSession === entry) warmSession = null;
@@ -269,7 +291,9 @@ export class PocketVoice {
 
   options() {
     const o = { mode: this.mode, language: this.language, voice: this.voice };
-    if (this.mode === 'local') {
+    if (this.mode === 'cloud') {
+      o.timeoutMs = CLOUD_TIMEOUT_MS;
+    } else {
       if (this.cacheDir) o.cacheDir = this.cacheDir;
       if (this.numThreads) o.numThreads = this.numThreads;
       o.lowMemory = this.lowMemory;
@@ -280,6 +304,7 @@ export class PocketVoice {
   }
 
   say(text) {
+    if (this.state === 'idle' && !this.aborted) this.open();
     if (this.state !== 'open' || this.ending || this.aborted) return;
     const s = plain(text);
     if (!s || !/[\p{L}\p{N}]/u.test(s)) return;
@@ -312,34 +337,71 @@ export class PocketVoice {
       pending.length = 0;
       pendingBytes = 0;
       emitted++;
-      j.chunks.push({ pcm: merged, rate: pendingRate });
+      // Cap each emitted PCM chunk so WebView eval() never stalls on multi-megabyte base64 frames.
+      for (let off = 0; off < merged.length; off += MAX_EMIT_BYTES) {
+        j.chunks.push({ pcm: merged.subarray(off, Math.min(off + MAX_EMIT_BYTES, merged.length)), rate: pendingRate });
+      }
     };
-    try {
-      for await (const chunk of this.tts.stream(j.text)) {
-        if (this.aborted || this.state === 'done') return;
-        if (chunk?.pcm?.length) {
-          const rate = chunk.sampleRate || POCKET_RATE;
-          const buf = pcm16(chunk.pcm);
-          pendingRate = rate;
-          pending.push(buf);
-          pendingBytes += buf.length;
-          audioSecs += chunk.pcm.length / rate;
-          const elapsed = Math.max(0.02, (Date.now() - t0) / 1000);
-          const curRtf = audioSecs / elapsed;
-          this.rtf = this.rtf == null ? curRtf : this.rtf * 0.6 + curRtf * 0.4;
-          if (this.mode === 'cloud') {
-            const threshold = emitted === 0 ? CLOUD_FIRST_BYTES : CLOUD_NEXT_BYTES;
-            if (pendingBytes >= threshold) {
-              flushPending();
-              this.drain();
-            }
-          } else if (this.rtf >= LOCAL_STREAM_RTF) {
-            const threshold = emitted === 0 ? LOCAL_FIRST_BYTES : LOCAL_NEXT_BYTES;
-            if (pendingBytes >= threshold) {
-              flushPending();
-              this.drain();
+    const streamOnce = async () => {
+      const iter = this.tts.stream(j.text)[Symbol.asyncIterator]();
+      try {
+        for (;;) {
+          const nextP = iter.next();
+          const step = this.mode === 'cloud'
+            ? await Promise.race([
+              nextP,
+              new Promise((_, rej) => { const tm = setTimeout(() => rej(Object.assign(new Error('Pocket TTS cloud chunk timed out'), { code: 'REQUEST_FAILED' })), 14_000); tm.unref?.(); }),
+            ])
+            : await nextP;
+          if (step.done) break;
+          if (this.aborted || this.state === 'done') { try { await iter.return?.(); } catch {} return; }
+          const chunk = step.value;
+          if (chunk?.pcm?.length) {
+            const rate = chunk.sampleRate || POCKET_RATE;
+            const buf = pcm16(chunk.pcm);
+            pendingRate = rate;
+            pending.push(buf);
+            pendingBytes += buf.length;
+            audioSecs += chunk.pcm.length / rate;
+            const elapsed = Math.max(0.02, (Date.now() - t0) / 1000);
+            const curRtf = audioSecs / elapsed;
+            this.rtf = this.rtf == null ? curRtf : this.rtf * 0.6 + curRtf * 0.4;
+            if (this.mode === 'cloud') {
+              const threshold = emitted === 0 ? CLOUD_FIRST_BYTES : CLOUD_NEXT_BYTES;
+              if (pendingBytes >= threshold) {
+                flushPending();
+                this.drain();
+              }
+            } else if (this.rtf >= LOCAL_STREAM_RTF) {
+              const threshold = emitted === 0 ? LOCAL_FIRST_BYTES : LOCAL_NEXT_BYTES;
+              if (pendingBytes >= threshold) {
+                flushPending();
+                this.drain();
+              }
             }
           }
+        }
+      } catch (e) {
+        try { await iter.return?.(); } catch {}
+        throw e;
+      }
+    };
+    try {
+      const maxAttempts = this.mode === 'cloud' ? 3 : 1;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          if (this.sharedSession) await withLocalStreamLock(streamOnce);
+          else await streamOnce();
+          break;
+        } catch (err) {
+          if (this.aborted || this.state === 'done') return;
+          const retryable = this.mode === 'cloud' && emitted === 0 && pendingBytes === 0 && attempt + 1 < maxAttempts;
+          if (retryable) {
+            await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+            if (this.aborted || this.state === 'done') return;
+            continue;
+          }
+          throw err;
         }
       }
       if (this.aborted || this.state === 'done') return;
@@ -349,6 +411,13 @@ export class PocketVoice {
       this.drain();
     } catch (e) {
       if (this.aborted || this.state === 'done') return;
+      // If earlier sentences already played cleanly in cloud mode, skip this failed sentence instead of cutting off the rest of the reply!
+      if (this.mode === 'cloud' && this.heard) {
+        j.state = 'done';
+        this.pump();
+        this.drain();
+        return;
+      }
       this.failed = true;
       this.state = 'done';
       this.onError({ code: e?.code, message: reason(e), heard: this.heard });

@@ -148,7 +148,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     const mine = checking = p.account(key).then((a) => {
       if (P !== p) return a; // the service was changed while this was out: its answer is about the old one
       // No credit: the free tier. Credit again: back to the best model, else keep the paid one that worked.
-      if (a.ok) model = a.credit != null && a.credit <= 0.01 && p.freeModel ? p.freeModel : model === p.freeModel ? pref : model;
+      if (a.ok) model = a.credit != null && a.credit <= 0.01 && p.freeModel ? p.freeModel : pref;
       log(`${p.id}_account`, { ok: a.ok, reason: a.reason, model });
       if (a.ok) warm();
       return a;
@@ -157,6 +157,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   }
 
   function stopAll() {
+    if (pinging) { try { pinging.abort?.(); } catch {} pinging = null; }
     if (current) { current.abort(); current = null; }
     emit({ kind: 'speech', stop: true });
   }
@@ -167,13 +168,15 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   let localKind = 'voicestudio';
   let pocketOpts = { mode: 'cloud', language: 'english', voice: 'jane', cacheDir: null };
   let lastReq = -Infinity, lastReply = -Infinity; // VoiceStudio: when its last request went out, and its last real reply
-  let warmTimer = null, pinging = null; // the keep-warm schedule (null: off); the throwaway request in flight
+  let warmTimer = null, pinging = null, localCheckSeq = 0; // the keep-warm schedule (null: off); the throwaway request in flight
   // Is VoiceStudio up, with a usable engine selected? Never throws; the answer is kept for the panel.
   async function checkLocal() {
-    const ask = localKind === 'pocket' && pocketStatus ? pocketStatus : localStatus;
+    const seqNo = ++localCheckSeq, kind = localKind;
+    const ask = kind === 'pocket' && pocketStatus ? pocketStatus : localStatus;
     const s = await ask({ ...pocketOpts, voicePath: localVoice, dataDir: pocketOpts.dataDir }).catch((e) => ({ ok: false, reason: 'offline', message: e.message }));
+    if (seqNo !== localCheckSeq || kind !== localKind) return s; // stale result after provider/option switch
     local = s;
-    log(localKind === 'pocket' ? 'pocket_status' : 'voicestudio_status', { ok: s.ok, reason: s.reason, engine: s.engine });
+    log(kind === 'pocket' ? 'pocket_status' : 'voicestudio_status', { ok: s.ok, reason: s.reason, engine: s.engine });
     return s;
   }
   // One throwaway request: a short word whose audio is thrown away and nothing is emitted. Best effort: it never
@@ -212,14 +215,15 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   function stopWarm() {
     if (warmTimer !== null) clearTimer(warmTimer);
     warmTimer = null;
+    if (pinging) { try { pinging.abort?.(); } catch {} pinging = null; }
   }
-  // A reply in VoiceStudio: its socket opens now, one request per sentence, played as each streams in.
+  // A reply in VoiceStudio or Pocket: opens cleanly, reconnecting lazily if an idle socket closed before any text arrived.
   function startLocal() {
     stopAll();
     const pocket = localKind === 'pocket';
     lastReq = now(); keepWarm();
     const id = `s${++seq}`, said = [], t0 = Date.now();
-    let heard = false, done = false, v = null;
+    let heard = false, done = false, ended = false, v = null;
     const finish = (whole = false) => {
       if (done) return;
       done = true;
@@ -227,33 +231,44 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
       emit({ kind: 'speech', id, end: true, ...(chars ? { chars } : {}) });
       if (current === me) current = null;
     };
+    const LocalImpl = pocket ? PocketVoiceImpl : LocalVoiceImpl;
+    const openLocal = () => {
+      const inst = new LocalImpl({
+        ...(pocket ? { ...pocketOpts, voicePath: localVoice } : { voice: localVoice }),
+        onAudio: (pcm, rate) => {
+          if (done || inst !== v) return;
+          if (!heard) { heard = true; log('speech_first_audio', { id, provider: pocket ? 'pocket' : 'voicestudio', ms: Date.now() - t0 }); if (local && !local.ok) checkLocal(); }
+          emit({ kind: 'speech', id, rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
+        },
+        onEnd: () => { if (inst === v) finish(true); },
+        onError: (err) => {
+          if (done || inst !== v) return;
+          // If an idle VoiceStudio socket closed while the LLM was still thinking/running tools before any sentence was sent,
+          // just drop v and reconnect lazily on the first say() instead of killing the entire reply!
+          if (!pocket && said.length === 0 && !heard && !ended && err.reason !== 'sample') {
+            log('speech_idle_reset', { id, provider: 'voicestudio', message: err.message });
+            v = null;
+            return;
+          }
+          log('speech_error', { id, provider: pocket ? 'pocket' : 'voicestudio', heard: !!err.heard, reason: err.reason, message: err.message });
+          if (err.reason) local = { ...(local ?? {}), ok: false, reason: err.reason, message: err.message };
+          if (!heard) onProblem({ provider: pocket ? 'pocket' : 'voicestudio', reason: err.reason ?? 'error', message: err.message });
+          finish();
+        },
+      });
+      v = inst;
+      inst.open?.();
+    };
     const me = {
       id,
-      say(s) { if (done) return; said.push(s); v.say(s); },
+      say(s) { if (done) return; said.push(s); if (!v) openLocal(); v?.say(s); },
       beat() { return false; },
-      end() { if (!done) v.end(); },
-      abort() { if (done) return; done = true; v?.abort(); if (current === me) current = null; },
+      end() { if (done || ended) return; ended = true; if (!v) finish(false); else v.end(); },
+      abort() { if (done) return; done = true; v?.abort(); emit({ kind: 'speech', id, end: true }); if (current === me) current = null; },
     };
-    const LocalImpl = pocket ? PocketVoiceImpl : LocalVoiceImpl;
-    v = new LocalImpl({
-      ...(pocket ? { ...pocketOpts, voicePath: localVoice } : { voice: localVoice }),
-      onAudio: (pcm, rate) => {
-        if (done) return;
-        if (!heard) { heard = true; log('speech_first_audio', { id, provider: pocket ? 'pocket' : 'voicestudio', ms: Date.now() - t0 }); if (local && !local.ok) checkLocal(); } // working again: refresh the panel's status
-        emit({ kind: 'speech', id, rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
-      },
-      onEnd: () => finish(true),
-      onError: (err) => {
-        if (done) return;
-        log('speech_error', { id, provider: pocket ? 'pocket' : 'voicestudio', heard: !!err.heard, reason: err.reason, message: err.message });
-        if (err.reason) local = { ...(local ?? {}), ok: false, reason: err.reason, message: err.message };
-        if (!heard) onProblem({ provider: pocket ? 'pocket' : 'voicestudio', reason: err.reason ?? 'error', message: err.message });
-        finish();
-      },
-    });
-    log('speech_start', { id, provider: pocket ? 'pocket' : 'voicestudio', voice: localVoice });
-    v.open?.(); // opening costs a moment: do it while the model thinks
     current = me;
+    log('speech_start', { id, provider: pocket ? 'pocket' : 'voicestudio', voice: localVoice });
+    openLocal(); // opening costs a moment: do it while the model thinks
     return me;
   }
 
@@ -308,7 +323,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     };
     const me = {
       id,
-      say(s) { if (done) return; mark(s); said.push(s); v.say(s); },
+      say(s) { if (done) return; mark(s); said.push(s); if (!v) connect(model); v?.say(s); },
       /** Something slow is starting: a short beat, unless it's already said something. */
       beat() {
         if (done || beat || said.length || heard) return false;
@@ -321,8 +336,8 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
         else for (const pcm of chunks) emit({ kind: 'speech', id, rate: P.play ?? P.rate, pcm });
         return true;
       },
-      end() { if (done || ended) return; ended = true; v.end(); },
-      abort() { if (done) return; done = true; v?.abort(); if (current === me) current = null; },
+      end() { if (done || ended) return; ended = true; if (!v) finish(false); else v.end(); },
+      abort() { if (done) return; done = true; v?.abort(); emit({ kind: 'speech', id, end: true }); if (current === me) current = null; },
     };
     // A reply that played to its end also says how much it said (without the voice cues), so the overlay can learn
     // how fast the voice talks and pace drawings to it.
@@ -335,23 +350,34 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     };
     const connect = (m) => {
       tries++;
+      let inst = null;
       const cbs = {
         onAudio: (pcm) => {
-          if (done) return;
+          if (done || (inst && inst !== v)) return;
           if (!heard) { heard = true; if (m !== model) model = m; log('speech_first_audio', { id, model: m, ms: Date.now() - t0 }); }
           emit({ kind: 'speech', id, rate: P.play ?? P.rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
         },
-        onEnd: () => finish(true),
+        onEnd: () => { if (!inst || inst === v) finish(true); },
         onError: async (err) => {
-          if (done) return;
+          if (done || (inst && inst !== v)) return;
+          // If an idle Fish/Gemini socket closed while the LLM was still thinking/running tools before any sentence was sent,
+          // tear down v cleanly and reconnect lazily on the first say() instead of burning models or dropping the reply!
+          if (said.length === 0 && !heard && !ended) {
+            log('speech_idle_reset', { id, model: m, message: err.message });
+            tries = Math.max(0, tries - 1);
+            v = null;
+            return;
+          }
           log('speech_error', { id, model: m, heard: err.heard, message: err.message });
           if (!err.heard && !heard) {
             // Is it the key? Asked whether or not there's another model to try (Gemini has just the one).
             const a = await check();
             if (done) return;
             if (!a.ok && a.reason === 'key') { onProblem('key'); return finish(); }
-            if (tries < chain().length) {
-              // Retry: the free tier when there's no credit, else the next model down (the free one again once at the bottom).
+            const transient = !err.status || err.status === 429 || err.status >= 500;
+            const maxTries = transient ? Math.max(2, chain().length) : chain().length;
+            if (tries < maxTries) {
+              // Retry: the free tier when there's no credit, else the next model down (or retry the same model once on a transient blip).
               const c = chain();
               const next = a.ok && P.freeModel && model === P.freeModel ? P.freeModel : c[Math.min(c.indexOf(m) + 1, c.length - 1)];
               connect(next);
@@ -366,12 +392,12 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
       };
       // The first try takes the socket opened ahead of the reply, if it's still the one this reply needs.
       const warm = tries === 1 ? takePrewarm(m) : null;
-      if (warm?.rebind(cbs)) v = warm;
-      else { warm?.abort?.(); v = new P.Voice({ key, voice, model: m, ...cbs }).open(); }
+      if (warm?.rebind(cbs)) { inst = warm; v = warm; }
+      else { warm?.abort?.(); inst = new P.Voice({ key, voice, model: m, ...cbs }); v = inst; inst.open(); }
     };
+    current = me;
     log('speech_start', { id, model });
     connect(model);
-    current = me;
     return me;
   }
 
@@ -380,7 +406,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     // The user's pick. Beats are remade in it; with no credit it stays on the free tier until there is some.
     setModel(m) {
       if (!P.models.includes(m) || m === P.freeModel || m === pref) return;
-      pref = m; beats = new Map();
+      pref = m; beats = new Map(); dropPrewarm();
       if (model !== P.freeModel) model = m;
       if (key) warm();
     },
@@ -391,18 +417,20 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     probe(text = 'Hi.') {
       if (localOn || !key) return Promise.resolve(localOn ? { ok: true } : { ok: false, status: null, message: 'no key' });
       return new Promise((done) => {
-        const v = new P.Voice({ key, voice, model, onAudio: () => { v.abort(); done({ ok: true }); }, onEnd: () => done({ ok: true }), onError: (e) => done({ ok: false, status: e.status ?? null, message: e.message }) }).open();
-        v.say(text); v.end();
+        let v = null;
+        v = new P.Voice({ key, voice, model, onAudio: () => { v?.abort(); done({ ok: true }); }, onEnd: () => done({ ok: true }), onError: (e) => done({ ok: false, status: e.status ?? null, message: e.message }) });
+        v.open(); v.say(text); v.end();
       });
     },
-    setVoice(v) { if ((v || P.defaultVoice) !== voice) beats = new Map(); voice = v || P.defaultVoice; if (key) warm(); },
+    setVoice(v) { if (localOn) return; if ((v || P.defaultVoice) !== voice) { beats = new Map(); dropPrewarm(); } voice = v || P.defaultVoice; if (key) warm(); },
     // Fish Audio, Gemini or VoiceStudio. Starts clean: the key, voice and model are the old service's, so set them again after.
     setProvider(id) {
       const p = all[id];
       dropPrewarm(); // a socket opened for the old service is never used for the new one
       if (id === 'voicestudio' || id === 'pocket') {
         if (localOn && localKind === id) return;
-        if (key) stopAll();
+        stopWarm();
+        if (key || localOn) stopAll();
         localOn = true; localKind = id; key = null; checking = null; warming = null; beats = new Map();
         checkLocal();
         return;
@@ -426,7 +454,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     get local() { return local; },
     get localKind() { return localKind; },
     // Pocket TTS mode, language and model cache live in settings; the caller re-applies them after a change.
-    setPocketOptions(o = {}) { pocketOpts = { ...pocketOpts, ...o }; if (localKind === 'pocket') checkLocal(); },
+    setPocketOptions(o = {}) { pocketOpts = { ...pocketOpts, ...o }; if (localOn && localKind === 'pocket') checkLocal(); },
     get pocketOptions() { return pocketOpts; },
     checkLocal,
     get ready() { return beats.size + beatPhrases.filter((p) => !beats.has(p) && shipped()?.has(p)).length; },

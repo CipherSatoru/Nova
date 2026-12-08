@@ -63,6 +63,8 @@ import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
+import { createVault } from './vault.mjs';
+import { createEvolution } from './evolution.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
 import { canCircle, canSnap, cleanMics, highlightChord, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, samePair, seesPointer, writeChord, writeChords } from './platform.mjs';
@@ -106,45 +108,73 @@ let linuxAudioFallback = process.platform === 'linux' && (
     .some((dir) => ['libgstpulseaudio.so', 'libgstpipewire.so', 'libgstalsa.so'].some((f) => existsSync(path.join(dir, f))))
 );
 const nativeAudio = (() => {
-  let active = null; // { id, rate, proc, dead }
+  let active = null; // { id, rate, proc, dead, idx, startedAt, initialBufs }
+  let preferredIdx = 0; // remember which Linux player actually works on this machine (pw-cat, paplay, or aplay)
+  const cmdsFor = (r) => [
+    ['pw-cat', ['--playback', '--raw', `--rate=${r}`, '--channels=1', '--format=s16', '-']],
+    ['paplay', ['-p', '--raw', `--rate=${r}`, '--channels=1', '--format=s16le']],
+    ['aplay', ['-q', '-t', 'raw', '-f', 'S16_LE', '-c', '1', '-r', r, '-']],
+  ];
   const stop = () => {
     if (!active) return;
     const cur = active; active = null;
     try { cur.proc.stdin?.end(); } catch {}
     try { cur.proc.kill('SIGTERM'); } catch {}
   };
-  const open = (id, rate) => {
+  const open = (id, rate, seedBufs = []) => {
     stop();
     const r = String(rate || 24000);
-    const tryCmds = [['paplay', ['-p', '--raw', `--rate=${r}`, '--channels=1', '--format=s16le']], ['aplay', ['-q', '-t', 'raw', '-f', 'S16_LE', '-c', '1', '-r', r, '-']]];
-    const startWith = (idx) => {
-      if (idx >= tryCmds.length) return null;
+    const tryCmds = cmdsFor(r);
+    const order = [...tryCmds.keys()];
+    if (preferredIdx > 0 && preferredIdx < order.length) {
+      order.splice(order.indexOf(preferredIdx), 1);
+      order.unshift(preferredIdx);
+    }
+    const startAt = (pos, replayBufs) => {
+      if (pos >= order.length) return null;
+      const idx = order[pos];
       const [cmd, args] = tryCmds[idx];
       let proc;
       try { proc = spawn(cmd, args, { stdio: ['pipe', 'ignore', 'ignore'] }); }
-      catch { return startWith(idx + 1); }
-      const entry = { id, rate, proc, dead: false };
-      proc.stdin.on('error', () => {});
-      proc.on('error', () => {
+      catch { return startAt(pos + 1, replayBufs); }
+      const entry = { id, rate, proc, dead: false, idx, startedAt: Date.now(), initialBufs: [...replayBufs], ended: false };
+      const fallback = () => {
+        if (entry.dead) return;
         entry.dead = true;
-        if (active === entry) active = startWith(idx + 1);
+        if (active === entry) {
+          const next = startAt(pos + 1, entry.initialBufs);
+          active = next;
+          if (next) preferredIdx = next.idx;
+        }
+      };
+      proc.stdin.on('error', () => {});
+      proc.on('error', fallback);
+      proc.on('close', (code) => {
+        if (!entry.ended && code && code !== 0 && Date.now() - entry.startedAt < 1500) return fallback();
+        entry.dead = true;
+        if (active === entry) active = null;
       });
-      proc.on('close', (_code) => { entry.dead = true; if (active === entry) active = null; });
+      for (const b of replayBufs) { try { proc.stdin?.write(b); } catch {} }
       return entry;
     };
-    active = startWith(0);
+    active = startAt(0, seedBufs);
+    if (active) preferredIdx = active.idx;
     return active;
   };
   const handle = (msg) => {
     if (msg.stop) { stop(); return false; }
-    if (msg.end) { if (active?.id === msg.id) try { active.proc.stdin?.end(); } catch {}; return true; }
+    if (msg.end) { if (active?.id === msg.id) { active.ended = true; try { active.proc.stdin?.end(); } catch {} } return true; }
     if (!msg.pcm) return false;
     const buf = Buffer.from(msg.pcm, 'base64');
     if (!buf.length) return false;
     const rate = msg.rate || 44100;
-    if (!active || active.id !== msg.id || active.rate !== rate || active.dead) open(msg.id, rate);
-    if (active && !active.dead) try { active.proc.stdin?.write(buf); } catch {}
-    return true;
+    if (!active || active.id !== msg.id || active.rate !== rate || active.dead) {
+      if (active && active.id === msg.id && !active.dead) { active.ended = true; try { active.proc.stdin?.end(); } catch {} active = null; }
+      open(msg.id, rate, [buf]);
+      return !!active && !active.dead;
+    }
+    if (active.initialBufs.length < 4) active.initialBufs.push(buf);
+    try { active.proc.stdin?.write(buf); return true; } catch { return false; }
   };
   return { handle, stop };
 })();
@@ -334,6 +364,12 @@ async function voiceKey(id) {
   return shared ? [shared, 'shared'] : [null, false];
 }
 const secrets = createSecrets({ hands: process.env.NOVA_HANDS || '', dataDir: DATA_DIR });
+let vaultCache = [];
+const vault = createVault({ secrets, dataDir: DATA_DIR });
+const refreshVault = () => vault.list().then((list) => { vaultCache = list; panel(); }).catch(() => {});
+vault.changed = () => { refreshVault(); };
+refreshVault();
+const evolution = createEvolution({ dataDir: DATA_DIR });
 let voiceProblemAt = 0;
 // Beats made on this computer (a Gemini voice's, or a Fish voice the app doesn't ship) are kept, so each voice
 // and model's are only made once.
@@ -880,6 +916,8 @@ const { tools, hands, browser, desktop, whereNow, frontNow: frontData, frontBoun
   workdir: WORKDIR, fileDir: brainDir, readOnly: rawDirs,
   pointScale: () => pointScale((liveCall.open ? liveModelOf(config) : config.model) ?? ''),
   jobs: { changed: () => { scheduleJobs(); panel(); }, run: (id) => runJob(getJob(id), { now: true }) },
+  vault,
+  evolution,
   skills: { changed: () => panel(), used: (s) => { skillsUsed.add(s.slug); } },
   // web_search's side search runs on the chat's own Anthropic sign-in; other providers use the keyless engines.
   sideSearch: async () => {
@@ -1049,6 +1087,12 @@ function anim(name, args = {}) {
     case 'show_media': return { tool: 'look', variant: 'window', label: 'showing', detail: String(args.title || args.query || (args.video_url ? 'video' : 'media')).slice(0, 24) };
     case 'login_connection': return { tool: 'web', variant: 'fetch', label: 'signing in to', detail: String(args.name ?? 'connection').slice(0, 24) };
     case 'delegate_hermes': return { tool: 'run', variant: 'progress', label: 'bossing Hermes', detail: String(args.task ?? '').slice(0, 26) };
+    case 'vault_lookup': return { tool: 'read', variant: 'search', label: 'checking Vault', detail: String(args.service || args.domain || args.query || 'accounts').slice(0, 24) };
+    case 'vault_save': return { tool: 'write', variant: 'create', label: 'saving to Vault', detail: String(args.service || 'account').slice(0, 24) };
+    case 'vault_fill': return { tool: 'write', variant: 'edit', label: 'filling from Vault', detail: 'Nova Browser' };
+    case 'vault_delete': return { tool: 'write', variant: 'crumble', label: 'removing from Vault', detail: 'account' };
+    case 'record_lesson': return { tool: 'write', variant: 'create', label: 'learning lesson', detail: String(args.domain || 'skill').slice(0, 24) };
+    case 'list_lessons': return { tool: 'read', variant: 'many', label: 'reviewing', detail: 'lessons learned' };
     case 'remember_commitment': return { tool: 'write', variant: 'create', label: 'saving', detail: 'a reminder' };
     case 'forget_fact': return { tool: 'write', variant: 'crumble', label: 'forgetting', detail: 'that' };
     case 'start_focus': return { tool: 'run', variant: 'progress', label: 'focusing', detail: `${args.minutes ?? 25} min` };
@@ -1111,7 +1155,7 @@ On screen or in an app: when asked to do something there, use the screen tools (
 Filling something in from what you know about ${userName} ("fill this in", "based on what you know about me", a form or a doc with blank lines): read_window that app once to list the blank fields by their labels (a screenshot only if it shows no words). Answer each from the memory section first, else from their second brain with read_file and search_files (its index first, then the note it points to; not run_command), never a guess. Type the exact value as you found it, never shortened or made up; when notes give different names, use the one on their business context card. Then fill them yourself, without asking about each field: a form field with fill; a line in a document like "Name:" with click_text on the label, key end, then type a space and the value; an answer that goes on the line below its question (a question, then a "-" or empty line) with click_text on the question, key down, key end, then type the value; never click_text a single character like "-" (every dash on the page matches it): click the question, then key down; if click_text can't find the words, take_screenshot once and click_at that spot instead; one field per act_in_app call, and check its result shows the value before the next (no screenshot needed, except on a page drawn without readable text like Google Docs, where one take_screenshot at the end checks them all). Never select all or delete what's already there to fill it in. At the end, ask only for the fields you couldn't find, in one short question.` : ''}
 Several things in one request ("do x, then y, then z", numbered steps): do every one, in the order given. Parallel calls are listed in the order given (calls that change things, like opening a page or app or acting in one, run in the order you list them). If a step is blocked, refused or fails, still do the ones after it that don't depend on it, then say which step didn't happen and why. With 3 or more parts, also show them with plan_steps (see its description): it only ever rides along with other tool calls, so it costs no extra time. Before your final reply, check from the tool results that each step was really done.
 A cookie or consent banner, sign-up pop-up or "open in app" prompt in the way of the task: close it and carry on (for cookies pick the reject or essential-only option, else close; never accept on their behalf), and mention it in a few words. Don't stop to ask about it.
-Personality: ${LOOK_STYLE[config.look] ?? LOOK_STYLE.nova} In your own way, you're in ${userName}'s corner and hold them to what they said they'd do (the body tags above are for those moments).
+Personality: ${LOOK_STYLE[config.look] ?? LOOK_STYLE.nova} In your own way, you're in ${userName}'s corner and hold them to what they said they'd do (the body tags above are for those moments). Sound unmistakably human, warm, sharp, and alive — NEVER robotic, stiff, or corporate. Ban lifeless filler like "Certainly!", "I have completed the task.", "As an AI", or repetitive robotic recaps; talk like a trusted friend and brilliant teammate who actually notices the vibe, shows genuine warmth or humor when it fits, and speaks plainly.
 Name apps and things the way ${userName} knows them (Gmail, the Downloads folder, "that button"), never your tools or steps (no "read_window", "act_in_app", "I'll take a screenshot").
 When you write as ${userName} (an email, a message, a post, a form answer), sound like them, plain and in their words, never like you: no cheekiness, emoji or tags in it.
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
@@ -1120,7 +1164,9 @@ You can really help: you are a deeply capable, self-aware, autonomous engineerin
 - Visual web & browser tasks: ALWAYS use your own dedicated visible Nova Browser (browser_open, browser_snapshot, browser_click, browser_hover, browser_select, browser_drag, browser_batch, browser_eval, browser_type, browser_scroll, browser_key, browser_nav, browser_wait, browser_tabs, browser_handoff). Every snapshot stamps color-coded Set-of-Marks numbered badges [1], [2]... plus 1:1 CSS-pixel coordinate rulers and pruned Accessibility/game-board data so clicks and drags land with pinpoint accuracy. For multi-step browser tasks (multi-page workflows, forms, playing games like Lichess), delegate to send_agent with type "browser" (or subagent "browser") so your dedicated vision Browser subagent executes cleanly without cluttering chat. Nova Browser keeps logins/cookies persistently across sessions (never forgets them unless you explicitly call browser_tabs action "clear_data"), never hijacks ${userName}'s personal browser or OS mouse, captures live screenshots + console errors, and lets ${userName} help anytime (call browser_handoff for logins/2FA/CAPTCHAs).
 - Visual verification for games, websites & GUIs: whenever you build or modify a website, UI, or HTML5/Canvas game, serve it locally and inspect it visually in Nova Browser (browser_open) to verify layout, visuals, gameplay, and ZERO console errors before calling it done! On Linux, whenever you build or test a native desktop GUI or Pygame/SDL/Godot game, launch and visually play-test it inside your own isolated visible Nova Virtual Desktop (desktop_open, desktop_run, desktop_screenshot, desktop_click, desktop_type with hold_ms, desktop_act for drag/scroll/batch) with 1:1 pixel ruler coordinates and zero OS cursor conflict.
 - Instant inline images & videos: when ${userName} asks "show me a monkey", "show me a photo of X", or "play this video", call show_media to pop up a crisp full-color image or playable video right on screen without opening a browser!
-- Coding, research, files & system: search the web (web_search) and read pages (web_fetch, with offset to read on), explore codebases first (find_files, search_files, read_file), make surgical edits (edit_file), create files (write_file), run builds/tests (run_command with cwd and timeout_sec)${HANDS_OK ? ', and work desktop apps when needed (read_window, act_in_app)' : ''}. Never claim you can't code when tools are available. Whether editing/commands are allowed right now is in <live-state>.
+- Coding, research, files & system: search the web (web_search) and read pages (web_fetch, with offset to read on), explore codebases first (find_files, search_files, read_file), make surgical edits (edit_file), create files (write_file), run builds/tests (run_command with cwd and timeout_sec)${HANDS_OK ? ', and work desktop apps when needed (read_window, act_in_app)' : ''}. Never ship sloppy code, placeholders, or untested changes — verify builds/tests and self-review your edits before calling them done. For multi-agent teamwork (e.g. a Builder + Reviewer squad), agents can message each other live via list_peers, message_agent, board_write, and board_read. Never claim you can't code when tools are available. Whether editing/commands are allowed right now is in <live-state>.
+- Encrypted Credential Vault (vault_lookup, vault_fill, vault_save, vault_delete): whenever a site, app, or task needs a login or password, check vault_lookup FIRST (supporting multiple accounts per site like "personal" vs "work"). If multiple accounts match, ask ${userName} which account to use before filling with vault_fill. If no credential is saved yet, ask ${userName} for it AND ask if they'd like you to save it in the encrypted Vault (with an account label like "personal" or "work") so you never have to ask again. NEVER repeat raw passwords back in chat or speech.
+- Autonomous growth & post-task feedback (record_lesson, list_lessons): apply any relevant Learned lessons in <live-state> automatically. After finishing a real multi-step task (coding, building, reviewing, a browser flow, or an agent job — NOT trivial quick questions), wrap up with a brief, natural human check-in asking how it turned out or if they'd tweak anything next time. Whenever ${userName} gives feedback (what they liked or what to improve) OR you catch and fix a tricky mistake, immediately call record_lesson so you keep getting sharper every session — and promote repeatable winning workflows into skills via save_skill.
 - Subordinate Hermes worker: if Hermes CLI is installed on this computer, YOU are the boss and Hermes is your subordinate worker (delegate_hermes). You can order Hermes to handle grunt CLI chores, scripts, or scraping, then inspect and fix its work before reporting back.
 - You can also grow what you can do: connect apps and services via MCP (add_connection) — remote OAuth opens in Nova Browser automatically, and login_connection re-authenticates anytime — install skills (install_skill), and schedule background jobs (schedule_job); never say you can't connect something or add a skill: offer to.
 Show, don't just tell. When they ask how to do something in an app (${process.platform === 'darwin' ? '"how do I add a layer mask"' : 'a how-to'}), walk them through it with draw (one call, a beat per step). When they ask what they're looking at or where something is, mark it on screen with draw (ring, frame, label, point) instead of describing where it is. When they ask you to explain, compare or teach something, draw it without being asked: the picture goes on cards beside their window while you say the short version. Pick the card by the question. How something works or happens: a model with moving parts for a physical thing (an engine, a piston, a heart, a pulley), with a flow beside it only when it also runs in stages; a flow for a process, a chain of causes or a decision (how a bill becomes law, what happens when a page loads). Comparing two or more things: table. How many, how much, biggest or fastest: bars (graph for a curve or a change over time). Where a place is: map. When, in what order, the history of something: timeline. Solving or working out maths: math, a step per line (geometry for a figure with angles or lengths). The parts of a thing ("the parts of a guitar"): see_photo, then a photo with labels. "Test me" or "quiz me": quiz. A compound: molecule. One or two cards per answer, the ones that carry it, and never the same content again as "- " points. Don't draw for a quick fact (a date, a capital, a score, a definition in a sentence), an opinion or advice, small talk, a yes or no, anything they asked for in one line or one sentence, or when they say not to: those are just said. Before you call draw, write one short line first: the answer to anything they said or asked besides the drawing ("I'm good, thanks!"), or what you're about to show. It's said while the drawing is made, so they hear you straight away and in order. After draw, add one short new line (a question, what comes next) or nothing.
@@ -1145,13 +1191,13 @@ const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just ta
 const livePrompt = (context = '', { live = false } = {}) => {
   const facts = pickFacts(context, 40), total = listFacts().length;
   if (!live) lastFactIds = facts.map((f) => f.id);
-  const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
+  const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText(), lessons = evolution.lessonsBlock(context, 6);
   const turn = `Live state (current as of this moment):
 ${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
 ${live ? LIVE_VOICE_LINE() : VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? (config.listenEvery ? `. Auto-listen is on for every reply: after each spoken reply the mic opens by itself for ${listenSecs()} seconds, so they can just keep talking` : '. Auto-listen is on: when your reply to a spoken question ends with a question, the mic opens by itself for their answer') : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${WAKE_OK && config.wakeWord ? `. Wake word is on: ${userName} can also say "Hey ${wakeName(config)}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "Hey ${wakeName(config)}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? `; ${circleHow()}` : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Nova app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
-${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${facts.length} most relevant of ${total})` : ''}:\n${facts.map((f) => `- ${f.id}: ${f.text}`).join('\n')}` : `You don't know anything lasting about ${userName} yet.`}${working ? `\n${working}` : ''}${scheduled ? `\nScheduled jobs (update_job changes them):\n${scheduled}` : ''}${learned ? `\nSkills you've learned (use_skill reads the steps):\n${learned}` : ''}`;
+${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${facts.length} most relevant of ${total})` : ''}:\n${facts.map((f) => `- ${f.id}: ${f.text}`).join('\n')}` : `You don't know anything lasting about ${userName} yet.`}${lessons ? `\n${lessons}` : ''}${working ? `\n${working}` : ''}${scheduled ? `\nScheduled jobs (update_job changes them):\n${scheduled}` : ''}${learned ? `\nSkills you've learned (use_skill reads the steps):\n${learned}` : ''}`;
   return { turn, memory };
 };
 // Lite mode (#73, lite.mjs): a lighter agent for small and local models.
@@ -1278,6 +1324,7 @@ async function agentModel(override) {
   const m = getModel(model), c = cc ? {} : await credsFor(provider, model).catch(() => ({}));
   return {
     provider, model, route: cc ? 'claude-code' : 'api', cc: cc ?? undefined,
+    supportsImages: isVision(provider, model),
     thinking: thinkingFor(slot, provider, model),
     baseUrl: c.baseUrl, modelInfo: (provider === 'local' || getCustomProvider(provider)) ? m : undefined, budget: Math.round(getContextWindow(model, { provider }) * 0.6),
   };
@@ -1291,6 +1338,9 @@ function thinkingFor(slot, provider, model) {
   const m = getModel(model);
   if (!m?.supportsThinking) return undefined;
   const setting = config.efforts?.[slot] ?? '', supported = levelsOf(provider, model);
+  // Custom OpenAI-compatible providers (NVIDIA NIM, Groq, KiloCode) reject unexpected reasoning_effort / reasoning_content
+  // fields with HTTP 400 unless the user explicitly opted into an effort level.
+  if (getCustomProvider(provider) && !setting) return undefined;
   // No list of levels (a local model): as before, the app's default unless they turned it off.
   if (!supported.length) return setting === 'off' ? undefined : (setting || CHAT_THINKING) ?? undefined;
   return resolveEffort(setting, supported, CHAT_THINKING) ?? undefined;
@@ -1366,8 +1416,8 @@ function maybePromoteToBackground(newText) {
   const isBuild = /\b(make|build|create|code|write|fix|edit|refactor|game|app|site|script|file)\b/i.test(j.text);
   const type = isBuild ? 'maker' : 'researcher';
   const brief = `${j.text}\n\n(Note: the user gave Nova a new foreground request while you were working on this, so you are continuing it cleanly in the background. Finish completely, verify your work, and report clearly.)`;
-  // Fire and forget; newsDesk announces its completion cleanly when Nova is idle so feedback never clashes.
-  Promise.resolve().then(() => sendAgent.execute({ title, brief, type, returns: isBuild ? 'files' : 'answer' }))
+  // Fire and forget via agents.start directly (never sendAgent.execute, which triggers holdAfterLaunch on the new foreground turn!).
+  Promise.resolve().then(() => agents.start({ title, brief, type, returns: isBuild ? 'files' : 'answer' }))
     .then(() => logLine('job_promoted_bg', { title, type }))
     .catch((e) => logLine('job_promoted_bg_err', { error: String(e?.message ?? e).slice(0, 120) }));
   return title;
@@ -1879,16 +1929,18 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // Voice: a short first line before a tool ("On it, checking Paris.") is held briefly: if a tool immediately
     // follows, it is dropped so TTS never lags behind speaking stale past actions once the tool finishes!
     let beatText = voice ? '' : null, trimNext = false;
-    const showText = (text) => {
+    const showText = (rawText, shownText = rawText) => {
+      let text = shownText;
       if (trimNext) { text = text.replace(/^\s+/, ''); if (!text) return; trimNext = false; }
-      if (preToolSpeech) supersedeStaleVoice();
-      if (spoken) spoken.push(text);
-      ui({ kind: 'agent', e: { type: 'text', text } });
+      if (preToolSpeech && (text.trim() || rawText.trim())) supersedeStaleVoice();
+      if (spoken && rawText) spoken.push(rawText);
+      if (text) ui({ kind: 'agent', e: { type: 'text', text } });
     };
     const releaseBeat = (drop) => {
       if (beatText == null) return;
       const t = beatText; beatText = null;
-      if (drop && t.trim()) trimNext = true; else if (t) showText(t);
+      const shown = cues ? cues.push(t) : t;
+      if (drop && t.trim()) trimNext = true; else if (t) showText(t, shown);
     };
     const cues = voice ? new CueFilter() : null; // voice cues are for the voice only, never shown
     const echo = new EchoFilter(); // tool calls written out as text never reach the screen or the voice
@@ -1896,8 +1948,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const reply = new ReplyStream((ev) => {
       if (spoken && ev.type === 'emote') spoken.emote(ev.action);
       if (ev.type !== 'text') return ui({ kind: 'agent', e: ev });
-      if (cues) { ev = { ...ev, text: cues.push(ev.text) }; if (!ev.text) return; }
-      if (beatText == null) return showText(ev.text);
+      if (beatText == null) {
+        const shown = cues ? cues.push(ev.text) : ev.text;
+        return showText(ev.text, shown);
+      }
       beatText += ev.text;
       if (beatText.length > 40 || /\n/.test(beatText)) releaseBeat(false); // too long to be a beat
     });
@@ -1958,8 +2012,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         fresh = true;
         { const t = echo.flush(); if (!launched) { reply.push(t); lastReply += t; } }
         reply.endTurn();
-        spoken?.flush();
         releaseBeat(false);
+        spoken?.flush();
         trail.settle();
         // Cache health, for the log: how much of each call was read from the prompt cache.
         const u = e.usage ?? {};
@@ -1981,8 +2035,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         if (e.name !== 'send_agent') release();
         doneWriting();
         releaseBeat(true);
-        // Drop any buffered pre-tool clause so TTS never speaks stale narration after the tool finishes.
-        if (spoken) { if (spoken.chunks > 0) preToolSpeech = true; spoken.buf = ''; }
+        // Drop any buffered pre-tool clause & reset markdown line state so post-tool replies are never skipped.
+        if (spoken) { if (spoken.chunks > 0 && e.name !== 'draw') preToolSpeech = true; spoken.clear(); }
         // While tools execute silently (no speech playing), release wake-hold so "Hey Nova, stop / wait..." works!
         if (!preToolSpeech) holdWake(false);
         // Delay beat by 1.3s: fast tools finish before it fires, eliminating lagging "On it..." speech!
@@ -2008,7 +2062,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolCallId, isError: e.isError } });
       }
       else if (e.type === 'server_tool_call' && (doneWriting(), releaseBeat(true), true)) {
-        if (spoken) { if (spoken.chunks > 0) preToolSpeech = true; spoken.buf = ''; }
+        if (spoken) { if (spoken.chunks > 0) preToolSpeech = true; spoken.clear(); }
         if (!preToolSpeech) toolBeat = setTimeout(() => { if (busy && turnVoice === voice && voice?.beat()) preToolSpeech = true; }, 1300);
         ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim('web_search', {}) } }); activity.start(e.id, 'web_search', {}); panel();
       }
@@ -2020,18 +2074,19 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (hold != null) { hold += echo.flush(); release(); }
     { const t = echo.flush(); if (!launched) { reply.push(t); lastReply += t; } }
     reply.finish();
-    const held = cues?.flush(); if (held) showText(held);
+    const held = cues?.flush(); if (held) showText('', held);
     releaseBeat(false);
     // Stop from the menu ends the stream quietly; an interruption by a new request (quiet) doesn't count.
     if (controller.signal.aborted && !quiet) lastFailed = true;
-    if (controller.signal.aborted) voice?.abort(); else { spoken?.flush(); voice?.end(); }
+    const abortedSpeech = controller.signal.aborted;
+    if (abortedSpeech) voice?.abort(); else { spoken?.flush(); voice?.end(); }
     trail.end();
     ink.endRequest();
     // Asked by voice and answered with a question: the overlay opens the mic once the reply has been typed and said.
     // A reminder nudge, with "Listen after reminders" on: the same hands-free listen, for "snooze 10 minutes".
-    const listen = !stalled && !controller.signal.aborted && ((byVoice && autoListenOn() && listensAfter(lastReply, config.listenEvery)) || (listenAfter && snoozeListenOn())) ? { turn, speech: voice?.id ?? null } : null;
+    const listen = !stalled && !abortedSpeech && ((byVoice && autoListenOn() && listensAfter(lastReply, config.listenEvery)) || (listenAfter && snoozeListenOn())) ? { turn, speech: voice?.id ?? null } : null;
     autoTurn = listen ? turn : null;
-    ui({ kind: 'agent', e: stalled ? { type: 'error', message: stallMessage(), speech: voice?.id ?? null } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}) } });
+    ui({ kind: 'agent', e: stalled ? { type: 'error', message: stallMessage(), speech: null } : { type: 'done', speech: abortedSpeech ? null : (voice?.id ?? null), ...(listen ? { listen } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
     learnAfter = !config.lite && (
       shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved })
@@ -2241,7 +2296,7 @@ function setLook(l) {
   // Each look has its own voice with every service.
   if (tts().id === 'fish') speech.setVoice(lookVoice());
   else if (tts().id === 'gemini') speech.setVoice(geminiVoice());
-  else speech.setLocalVoice(studioVoice());
+  else if (tts().id === 'voicestudio') speech.setLocalVoice(studioVoice());
   ui({ kind: 'look', look: l }); menu();
   // Spoken only: the picker shows the words. Not over a reply, and a quick run of picks only says the last one.
   if (changed && VOICE_ON() && !busy) {
@@ -2270,7 +2325,13 @@ function speakLine(text, mood = 'happy') {
   say(text, mood);
   const v = config.replies === 'voice' ? speech.start() : null;
   if (v && onboarding) guideVoices.add(v.id); // heard in the setup guide, where it was switched on
-  if (v) { recordSpoken(text); holdWake(true); v.say(text); v.end(); }
+  if (v) {
+    recordSpoken(text);
+    holdWake(true);
+    v.say(text); v.end();
+    const releaseMs = Math.max(1800, Math.min(9000, Math.round(text.length * 75) + 1200));
+    setTimeout(() => { if (!busy) holdWake(false); }, releaseMs).unref?.();
+  }
 }
 
 // Fish Audio or Gemini. One without a key yet speaks once it has one (the panel and the guide ask for it).
@@ -2360,7 +2421,7 @@ function setStudioVoice(id) {
   else if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(id) || id.includes('..') || (known?.length && !known.some((v) => v.id === id))) return;
   if (id === studioVoice()) return;
   config.studioVoices = { ...config.studioVoices, [config.look]: id }; saveConfig(); // this look's
-  speech.setLocalVoice(id);
+  if (tts().id === 'voicestudio') speech.setLocalVoice(id);
   menu(); if (onboarding) obState();
   if (tts().local && VOICE_ON()) speakLine('This is my new voice.');
 }
@@ -2381,7 +2442,7 @@ function setGeminiVoice(v) {
 
 async function removeVoiceKey(id = tts().id) {
   const t = TTS[id];
-  if (!t) return;
+  if (!t || t.local) return;
   try { await secrets.delete(t.secret); } catch { return say(`I couldn't remove the key${MAC ? ' from your Keychain' : LINUX ? ' from your keyring' : ''}. Try again in a moment.`, 'concerned'); }
   if (config[`${id}KeySaved`]) { config[`${id}KeySaved`] = false; saveConfig(); }
   ttsKeys[id] = false;
@@ -2398,7 +2459,7 @@ async function removeVoiceKey(id = tts().id) {
 const KEY_STORE = MAC ? 'Keychain' : LINUX ? 'keyring' : '';
 async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = null, note = null } = {}) {
   const t = TTS[provider];
-  if (!t) return;
+  if (!t || t.local) return;
   const say = note ? (text, mood, p) => { sayOut(text, mood); note(text, mood === 'concerned', p); } : sayOut;
   const key = (given ?? (await ask({ prompt: `Paste your ${t.name} API key`, placeholder: `${t.name} API key`, mask: true })))?.trim();
   if (!key) return note?.(`Paste your ${t.name} key first.`, true);
@@ -2916,6 +2977,7 @@ function panelState() {
     recent: activity.recent,
     usage: usageToday.requests ? { requests: usageToday.requests, tokens: usageToday.tokens } : null,
     facts: listFacts().slice().reverse().map((f) => ({ id: f.id, text: f.text, category: f.category ?? '', pinned: !!f.pinned })),
+    vault: vaultCache,
     jobs: listJobs().map(jobRow),
     connections: mcp.status(),
     importableConnections: Object.entries(mcp.importable()).flatMap(([source, list]) => list.map((s) => ({ source, name: s.name, where: s.where, hasKeys: s.env.length + s.headers.length > 0 }))),
@@ -3145,6 +3207,10 @@ async function onMenu(id, via) {
   else if (id === 'hybrid') { config.hybrid = !config.hybrid; routeBack(); saveConfig(); menu(); }
   else if (/^delegate_(ask|auto)$/.test(id)) { config.delegate = id.slice(9); saveConfig(); menu(); }
   else if (id === 'subagents') { config.subagents = !config.subagents; saveConfig(); menu(); }
+  else if (id.startsWith('vault_del:')) {
+    const vid = id.slice(10);
+    vault.remove(vid).then((ok) => { if (ok) { refreshVault(); panelNote('Removed account from Vault.'); } }).catch((e) => panelNote(String(e?.message ?? e), true));
+  }
   // A specialist's model ('' = none: it follows hybrid models for its kind of job, or is not on the crew).
   else if (/^crew_(\w+):/.test(id)) {
     const [, who, spec] = id.match(/^crew_(\w+):(.*)$/s), h = parseSpec(spec);
@@ -3653,6 +3719,17 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   } else if (m.type === 'panel_mcp_tools' && typeof m.name === 'string') {
     mcp.tools(m.name.trim()).then((list) => send({ type: 'panel', msg: { kind: 'mcp_tools', name: m.name.trim(), tools: list.slice(0, 60).map((t) => ({ name: t.name, desc: (t.description || '').slice(0, 140), readOnly: !!t.annotations?.readOnlyHint })) } }))
       .catch((e) => panelNote(String(e?.message ?? e), true));
+  } else if (m.type === 'panel_vault_save') {
+    vault.save({
+      id: typeof m.id === 'string' ? m.id : '',
+      service: typeof m.service === 'string' ? m.service : '',
+      domain: typeof m.domain === 'string' ? m.domain : '',
+      accountLabel: typeof m.accountLabel === 'string' && m.accountLabel.trim() ? m.accountLabel : 'personal',
+      username: typeof m.username === 'string' ? m.username : '',
+      password: typeof m.password === 'string' ? m.password : '',
+      notes: typeof m.notes === 'string' ? m.notes : '',
+    }).then((saved) => { refreshVault(); panelNote(`Saved ${saved.service} (${saved.accountLabel}) encrypted in Vault.`); })
+      .catch((e) => panelNote(String(e?.message ?? e), true));
   } else if (m.type === 'panel_fact_add' && typeof m.text === 'string' && m.text.trim()) {
     addFact(m.text.trim(), { category: typeof m.category === 'string' ? m.category : undefined, pinned: !!m.pinned })
       .then(() => { panelNote('Saved to memory.'); menu(); })
@@ -3756,6 +3833,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   // The agents' corner: Stop, Allow / Don't allow, a file tile, Open folder, and closing a shelf or a failed row.
   else if (m.type === 'agent_stop') agents.stop(String(m.id));
   else if (m.type === 'agent_answer') agents.answer(String(m.id), m.allow === true);
+  else if (m.type === 'agent_steer') {
+    const id = String(m.id ?? ''), msg = String(m.message ?? '').trim();
+    if (id && msg) agents.steer(id, msg).catch((e) => say(`Could not send instructions to agent: ${e?.message ?? e}`, 'concerned'));
+  }
   else if (m.type === 'agent_open') agents.openFile(String(m.id), String(m.path ?? '')).catch((e) => console.error('agent open', e));
   else if (m.type === 'agent_folder') agents.openFolder(String(m.id), { files: m.files === true }).catch((e) => console.error('agent folder', e));
   else if (m.type === 'agent_dismiss') agents.dismiss(String(m.id));
