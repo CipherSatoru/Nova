@@ -46,6 +46,58 @@ impl Resampler {
     }
 }
 
+/// Speech-weighted voice activity meter at 16 kHz: cascades two 1st-order ~180 Hz high-pass stages
+/// to strip laptop fan rumble, desk vibration, and AC hum, then weights RMS by speech-band
+/// zero-crossing rate (ZCR) so steady sub-bass hum and sharp high-frequency clicks/hiss don't trigger voice.
+#[derive(Default)]
+pub struct SpeechMeter {
+    hp1_x: f32,
+    hp1_y: f32,
+    hp2_x: f32,
+    hp2_y: f32,
+}
+
+impl SpeechMeter {
+    pub fn measure(&mut self, samples: &[f32]) -> f64 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        // ~180 Hz high-pass at 16 kHz: alpha = RC / (RC + dt) ≈ 0.934
+        const ALPHA: f32 = 0.934;
+        let mut hp_sq = 0.0f64;
+        let mut zc = 0usize;
+        let mut prev_pos = false;
+        for (i, &x) in samples.iter().enumerate() {
+            let y1 = ALPHA * (self.hp1_y + x - self.hp1_x);
+            self.hp1_x = x;
+            self.hp1_y = y1;
+            let y2 = ALPHA * (self.hp2_y + y1 - self.hp2_x);
+            self.hp2_x = y1;
+            self.hp2_y = y2;
+            hp_sq += (y2 as f64) * (y2 as f64);
+            let pos = y2 >= 0.0;
+            if i > 0 && pos != prev_pos {
+                zc += 1;
+            }
+            prev_pos = pos;
+        }
+        let hp_rms = (hp_sq / samples.len() as f64).sqrt();
+        let zcr = if samples.len() > 1 { zc as f64 / (samples.len() - 1) as f64 } else { 0.0 };
+        // Human speech at 16 kHz lives largely between ZCR 0.012 (~100 Hz) and 0.44 (~3.5 kHz).
+        // Strongly attenuate steady low-frequency hum (< 0.012) and broadband hiss/clicks (> 0.44).
+        let band_weight = if zcr < 0.012 {
+            0.25
+        } else if zcr > 0.44 {
+            0.35
+        } else {
+            1.0
+        };
+        let eff_rms = hp_rms * band_weight;
+        // Same scale as the Mac helper: about -55 dB is silence, -15 dB is loud speech.
+        ((20.0 * eff_rms.max(1e-7).log10() + 55.0) / 40.0).clamp(0.0, 1.0)
+    }
+}
+
 /// Where captured audio goes: the take buffer (16 kHz mono) or 20 ms Live PCM frames, and level events.
 pub struct Sink {
     buf: Arc<Mutex<Vec<f32>>>,
@@ -54,22 +106,24 @@ pub struct Sink {
     channels: usize,
     mono: Vec<f32>,
     out: Vec<f32>,
+    meter: SpeechMeter,
     live_pcm: bool,
     live_bytes: Vec<u8>,
 }
 
 impl Sink {
     pub fn new(buf: Arc<Mutex<Vec<f32>>>, tx: Sender<Ev>) -> Self {
-        Sink { buf, tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live_pcm: false, live_bytes: Vec::new() }
+        Sink { buf, tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), meter: SpeechMeter::default(), live_pcm: false, live_bytes: Vec::new() }
     }
 
     pub fn new_live(tx: Sender<Ev>) -> Self {
-        Sink { buf: Arc::new(Mutex::new(Vec::new())), tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live_pcm: true, live_bytes: Vec::with_capacity(1280) }
+        Sink { buf: Arc::new(Mutex::new(Vec::new())), tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), meter: SpeechMeter::default(), live_pcm: true, live_bytes: Vec::with_capacity(1280) }
     }
 
     fn start(&mut self, rate: u32, channels: usize) {
         self.resampler = Some(Resampler::new(rate));
         self.channels = channels.max(1);
+        self.meter = SpeechMeter::default();
     }
 
     /// Interleaved samples at the rate and channel count given to start().
@@ -80,9 +134,6 @@ impl Sink {
         if self.mono.is_empty() {
             return;
         }
-        let rms = (self.mono.iter().map(|s| s * s).sum::<f32>() / self.mono.len() as f32).sqrt();
-        // Same scale as the Mac helper: about -55 dB is silence, -15 dB is loud speech.
-        let level = ((20.0 * rms.max(1e-7).log10() as f64 + 55.0) / 40.0).clamp(0.0, 1.0);
         self.out.clear();
         if let Some(r) = self.resampler.as_mut() {
             r.push(&self.mono, &mut self.out);
@@ -98,6 +149,7 @@ impl Sink {
             }
             return;
         }
+        let level = self.meter.measure(if !self.out.is_empty() { &self.out } else { &self.mono });
         self.buf.lock().unwrap().extend_from_slice(&self.out);
         let _ = self.tx.send(Ev::Level(level));
     }
@@ -360,9 +412,38 @@ mod tests {
         Resampler::new(44_100).push(&vec![0.5; 44_100], &mut out);
         assert!((15_990..=16_000).contains(&out.len()), "{}", out.len());
         assert!(out.iter().all(|s| (s - 0.5).abs() < 1e-6));
+        let same_in = [0.1, 0.2, 0.3];
         let mut same = Vec::new();
-        Resampler::new(16_000).push(&[0.1, 0.2, 0.3], &mut same);
+        Resampler::new(16_000).push(&same_in, &mut same);
         assert_eq!(same, vec![0.1, 0.2, 0.3]);
+    }
+
+    #[test]
+    fn speech_meter_attenuates_laptop_fan_hum_and_preserves_voice() {
+        use std::f32::consts::TAU;
+        let gen = |hz: f32, amp: f32, n: usize| -> Vec<f32> {
+            (0..n).map(|i| (TAU * hz * i as f32 / RATE as f32).sin() * amp).collect()
+        };
+        let mut fan_meter = SpeechMeter::default();
+        // Prime filter on 80 Hz laptop fan drone at amp 0.05
+        let fan_chunk = gen(80.0, 0.05, 640);
+        let _ = fan_meter.measure(&fan_chunk);
+        let fan_level = fan_meter.measure(&fan_chunk);
+
+        let mut voice_meter = SpeechMeter::default();
+        // 650 Hz vocal-band signal at the exact same amplitude 0.05
+        let voice_chunk = gen(650.0, 0.05, 640);
+        let _ = voice_meter.measure(&voice_chunk);
+        let voice_level = voice_meter.measure(&voice_chunk);
+
+        assert!(voice_level > fan_level + 0.22, "human voice ({voice_level:.3}) must stand well above same-amp laptop fan rumble ({fan_level:.3})");
+
+        // Constant DC offset / sub-bass hum must drop near zero.
+        let mut dc_meter = SpeechMeter::default();
+        let dc = vec![0.15f32; 640];
+        let _ = dc_meter.measure(&dc);
+        let dc_level = dc_meter.measure(&dc);
+        assert!(dc_level < 0.05, "DC hum must be rejected (got {dc_level:.3})");
     }
 
     // Each failure gets the reason the user is told; glitches must not end a take ("I can't find a microphone").

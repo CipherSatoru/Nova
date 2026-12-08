@@ -4,8 +4,18 @@
 // "Hey Novas", "Hey Nola", "a Nova", "Heyova"). The name can be the user's own; when Nova, stray sentences like
 // "Nova is great" still never wake it.
 
-const GREETINGS: [&str; 15] = ["hey", "hi", "hay", "heya", "hiya", "okay", "ok", "hello", "yo", "ay", "ey", "eh", "ah", "oh", "a"];
-const DEFAULT_NAMES: [&str; 17] = ["nova", "novah", "novo", "noah", "nover", "noa", "novva", "noba", "novas", "knowva", "noava", "nola", "noma", "nowa", "neva", "nuva", "ova"];
+const GREETINGS: [&str; 17] = ["hey", "hi", "hay", "heya", "hiya", "okay", "ok", "hello", "yo", "ay", "ey", "eh", "ah", "oh", "a", "um", "uh"];
+const DEFAULT_NAMES: [&str; 21] = [
+    "nova", "novah", "novo", "noah", "nover", "noa", "novva", "noba", "novas", "knowva", "noava",
+    "nola", "noma", "nowa", "neva", "nuva", "ova", "nava", "nove", "novuh", "noover",
+];
+// Words that indicate someone is talking *about* Nova in the third person ("Nova is great", "Nova was running"),
+// not directly addressing her ("Nova open YouTube", "Nova stop", "Nova what time is it").
+const THIRD_PERSON_VERBS: [&str; 30] = [
+    "is", "was", "are", "were", "has", "had", "does", "did", "would", "could", "should",
+    "seems", "looks", "sounds", "means", "works", "runs", "uses", "went", "got", "made",
+    "said", "told", "keeps", "needs", "wants", "lets", "isnt", "wasnt", "doesnt",
+];
 
 pub struct WakeWord {
     names: Vec<String>,
@@ -86,9 +96,9 @@ impl WakeWord {
             let before = &text[if i == 0 { 0 } else { words[i - 1].end }..w.start];
             // Up to two stray words may come first ("um", "okay", a cough heard as "the"); live text rarely has a full stop.
             let at_start = i <= 2 || before.contains(['.', '?', '!']);
-            // Single merged word such as "heynova", "hinova", "oknova".
+            // Single merged word such as "heynova", "hinova", "oknova", "yonova", "anova".
             if at_start {
-                for g in ["hey", "hi", "hay", "okay", "ok"] {
+                for g in ["hey", "hi", "hay", "heya", "hiya", "okay", "ok", "yo", "ay", "ey", "eh", "oh", "a"] {
                     if let Some(tail) = w.word.strip_prefix(g) {
                         if !tail.is_empty() {
                             let d = self.distance(tail);
@@ -107,8 +117,8 @@ impl WakeWord {
             if !GREETINGS.contains(&w.word.as_str()) {
                 continue;
             }
-            // Only spaces or a comma between greeting and name ("Hey, Nova").
-            if !text[w.end..words[i + 1].start].chars().all(|c| c == ' ' || c == ',') {
+            // Spaces, comma, or hyphen/dash between greeting and name ("Hey, Nova", "Hey-Nova", "Hey Nova").
+            if !text[w.end..words[i + 1].start].chars().all(|c| matches!(c, ' ' | ',' | '-' | '\u{2013}' | '\u{2014}')) {
                 continue;
             }
             let mut candidates = vec![(words[i + 1].word.clone(), words[i + 1].end, self.allowed_edits())];
@@ -125,17 +135,26 @@ impl WakeWord {
                 }
             }
         }
-        // Standalone direct address: single-word "Nova" or "Nova, <command>" (never "Nova is great").
-        if self.custom.is_none() && !words.is_empty() && DEFAULT_NAMES.contains(&words[0].word.as_str()) && words[0].word != "ova" {
+        // Effortless direct address without needing "Hey": "Nova", "Nova, open Safari", "Nova open YouTube",
+        // or split "No va open YouTube" — while ignoring third-person mentions like "Nova is great".
+        if self.custom.is_none() && !words.is_empty() {
+            let mut matched_end: Option<(usize, usize)> = None;
             let w0 = &words[0];
-            let sep = if words.len() == 1 {
-                ""
-            } else {
-                &text[w0.end..words[1].start]
-            };
-            if words.len() == 1 || sep.contains([',', '!', '?']) {
-                let rest = text[w0.end..].trim_start_matches(|c: char| !c.is_alphanumeric());
-                return Scan { rest: Some(rest.trim().to_string()), distance: Some(0) };
+            if DEFAULT_NAMES.contains(&w0.word.as_str()) && w0.word != "ova" {
+                matched_end = Some((w0.end, 1));
+            } else if words.len() >= 2 {
+                let pair = format!("{}{}", w0.word, words[1].word);
+                if DEFAULT_NAMES.contains(&pair.as_str()) && pair != "ova" {
+                    matched_end = Some((words[1].end, 2));
+                }
+            }
+            if let Some((end, next_idx)) = matched_end {
+                let is_third_person = words.get(next_idx).is_some_and(|nw| THIRD_PERSON_VERBS.contains(&nw.word.as_str()));
+                let has_vocative_punct = words.get(next_idx).is_some_and(|nw| text[end..nw.start].contains([',', '!', '?']));
+                if next_idx >= words.len() || has_vocative_punct || !is_third_person {
+                    let rest = text[end..].trim_start_matches(|c: char| !c.is_alphanumeric());
+                    return Scan { rest: Some(rest.trim().to_string()), distance: Some(0) };
+                }
             }
         }
         Scan { rest: None, distance: closest }
@@ -230,6 +249,12 @@ mod tests {
             ("a Nova open Firefox", Some("open Firefox")),
             ("Nova", Some("")),
             ("Nova, what time is it?", Some("what time is it?")),
+            ("Nova open YouTube", Some("open YouTube")),
+            ("Nova stop", Some("stop")),
+            ("Hey-Nova open Mail", Some("open Mail")),
+            ("Yo Nova check my calendar", Some("check my calendar")),
+            ("No va open Firefox", Some("open Firefox")),
+            ("Nova was running fast", None),
             ("That's it. Hey Nova, open Mail", Some("open Mail")),
             ("HEY NOVA! What's on today?", Some("What's on today?")),
             ("Hey Nova\u{2019} open notes", Some("open notes")),

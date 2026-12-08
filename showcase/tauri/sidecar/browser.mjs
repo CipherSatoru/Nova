@@ -1,7 +1,14 @@
-// Dedicated visible Nova Browser driven directly over Chrome DevTools Protocol (CDP).
-// Launches an isolated Chromium/Chrome/Brave/Edge window under ~/Nova/Data/browser-profile so Nova can see,
-// click, type, scroll, and collaborate with the user without hijacking their personal browser or OS cursor.
-// Zero external dependencies: uses Node 22 built-in WebSocket + fetch.
+// Dedicated custom-branded, high-precision Nova Browser driven over Chrome DevTools Protocol (CDP)
+// with automatic Camofox (Firefox) engine support when running locally.
+//
+// Features:
+// - Native dark obsidian-teal Nova Browser branding & Material You theme (no stock white Chromium chrome,
+//   custom WM_CLASS=NovaBrowser, branded Nova Browser start page & SVG icon, persistent ~/Nova/Data/browser-profile).
+// - High-precision vision + DOM automation: visual Set-of-Marks (SoM) numbered badges stamped onto vision screenshots,
+//   cross-frame (same-origin iframe) & Shadow DOM traversal, occlusion-aware sticky-header avoidance,
+//   network-idle + DOM settle detection, React/Vue/contenteditable-safe typing with readback verification,
+//   live JS/console/network error capture, smooth Bezier virtual cursor glide, hover, select, drag, wait, and nav.
+// - Never hijacks the user's personal browser or OS mouse cursor; preserves logins/cookies unless clear_data is called.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,7 +18,87 @@ import { DIR } from './store.mjs';
 const VIEWPORT_W = 1280;
 const VIEWPORT_H = 860;
 
+// Signed 32-bit ARGB for Nova Browser's deep obsidian-teal Material You chrome theme (#FF0F5C63).
+const NOVA_CHROME_SEED_COLOR = (0xFF0F5C63 | 0);
+
 const BLOCKED_HOSTS = /^(?:169\.254\.169\.254|metadata\.google\.internal|metadata\.goog|100\.100\.100\.200)$/i;
+
+/** Sleek dark-glass Nova Browser start page shown on initial launch (instead of stark white about:blank). */
+export const NOVA_START_PAGE = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Nova Browser</title>
+<link rel="icon" href="data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#061417"/><circle cx="32" cy="32" r="20" fill="none" stroke="#78ffe2" stroke-width="5"/><circle cx="25" cy="29" r="3.5" fill="#78ffe2"/><circle cx="39" cy="29" r="3.5" fill="#78ffe2"/><path d="M23 40c3 3.5 15 3.5 18 0" fill="none" stroke="#78ffe2" stroke-width="3.2" stroke-linecap="round"/></svg>')}">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { min-height: 100vh; display: grid; place-items: center; background: radial-gradient(circle at 50% 28%, #0d2b31 0%, #061316 58%, #030a0c 100%); color: #e8fffa; font: 500 15px/1.5 ui-monospace, "Martian Mono", Menlo, monospace; }
+  .card { width: min(620px, 90vw); padding: 36px 34px; border-radius: 18px; background: rgba(7, 24, 27, 0.88); border: 1px solid rgba(120, 255, 226, 0.28); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(120, 255, 226, 0.14); text-align: center; }
+  .logo { width: 58px; height: 58px; margin: 0 auto 16px; border-radius: 16px; background: rgba(120, 255, 226, 0.1); border: 1.5px solid rgba(120, 255, 226, 0.5); display: grid; place-items: center; box-shadow: 0 0 24px rgba(120, 255, 226, 0.22); }
+  h1 { font-size: 24px; letter-spacing: .04em; color: #78ffe2; margin-bottom: 8px; }
+  p { color: #a7d4cc; font-size: 13px; margin-bottom: 22px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .pill { padding: 6px 12px; border-radius: 999px; background: rgba(120, 255, 226, 0.08); border: 1px solid rgba(120, 255, 226, 0.24); color: #ccf9ef; font-size: 11.5px; }
+</style></head><body>
+<div class="card">
+  <div class="logo"><svg viewBox="0 0 64 64" width="38" height="38"><circle cx="32" cy="32" r="21" fill="none" stroke="#78ffe2" stroke-width="4.5"/><circle cx="25" cy="29" r="3.5" fill="#78ffe2"/><circle cx="39" cy="29" r="3.5" fill="#78ffe2"/><path d="M23 40c3 3.5 15 3.5 18 0" fill="none" stroke="#78ffe2" stroke-width="3.2" stroke-linecap="round"/></svg></div>
+  <h1>NOVA BROWSER</h1>
+  <p>Dedicated visual workspace — logins stay saved, your mouse stays free, and you can click or take over anytime.</p>
+  <div class="pills">
+    <span class="pill">Persistent Sessions</span>
+    <span class="pill">Isolated Virtual Cursor</span>
+    <span class="pill">Live Vision + Console Diagnostics</span>
+  </div>
+</div></body></html>`)}`;
+
+/** Configure the persistent profile directory with Nova Browser's obsidian-teal dark theme & profile branding. */
+export function applyNovaBrowserTheme(profileDir) {
+  try {
+    const defDir = path.join(profileDir, 'Default');
+    fs.mkdirSync(defDir, { recursive: true });
+    // 1. Default/Preferences: dark color scheme, obsidian-teal Material You chrome seed, profile name "Nova Browser".
+    const prefFile = path.join(defDir, 'Preferences');
+    let prefs = {};
+    if (fs.existsSync(prefFile)) {
+      try { prefs = JSON.parse(fs.readFileSync(prefFile, 'utf8')) || {}; } catch { prefs = {}; }
+    }
+    prefs.browser = {
+      ...(prefs.browser || {}),
+      custom_chrome_frame: true,
+      has_seen_welcome_page: true,
+      theme: {
+        ...(prefs.browser?.theme || {}),
+        color_scheme2: 2, // dark
+        user_color2: NOVA_CHROME_SEED_COLOR,
+        color_variant2: 1, // tonal spot
+        is_grayscale2: false,
+        follows_system_colors: false,
+      },
+    };
+    prefs.profile = {
+      ...(prefs.profile || {}),
+      name: 'Nova Browser',
+      default_content_setting_values: { ...(prefs.profile?.default_content_setting_values || {}) },
+    };
+    prefs.bookmark_bar = { ...(prefs.bookmark_bar || {}), show_on_all_tabs: false };
+    prefs.session = { ...(prefs.session || {}), restore_on_startup: 5 };
+    fs.writeFileSync(prefFile, JSON.stringify(prefs));
+
+    // 2. Local State: set profile cache display name to "Nova Browser".
+    const stateFile = path.join(profileDir, 'Local State');
+    let state = {};
+    if (fs.existsSync(stateFile)) {
+      try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch { state = {}; }
+    }
+    state.profile = state.profile || {};
+    state.profile.info_cache = state.profile.info_cache || {};
+    state.profile.info_cache.Default = {
+      ...(state.profile.info_cache.Default || {}),
+      name: 'Nova Browser',
+      shortcut_name: 'Nova Browser',
+      is_using_default_name: false,
+    };
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+  } catch {}
+}
 
 /** Validate and normalize a URL for Nova Browser (allows http/https including localhost dev servers, blocks file/chrome/metadata). */
 export function normalizeBrowserUrl(raw) {
@@ -70,13 +157,13 @@ export function findBrowserBinary(override = process.env.NOVA_BROWSER_BIN) {
   };
 
   if (process.platform === 'linux') {
-    const names = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'brave-browser', 'microsoft-edge', 'vivaldi'];
+    const names = ['google-chrome', 'google-chrome-stable', 'brave-browser', 'microsoft-edge', 'chromium', 'chromium-browser', 'vivaldi'];
     for (const n of names) {
       const r = spawnSync('which', [n], { encoding: 'utf8', timeout: 1500 });
       const p = r.status === 0 ? r.stdout.trim().split('\n')[0] : '';
       if (p && fs.existsSync(p)) return p;
     }
-    const fixed = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium', '/usr/bin/brave-browser', ...playwrightGlobs()];
+    const fixed = ['/usr/bin/google-chrome', '/usr/bin/brave-browser', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium', ...playwrightGlobs()];
     for (const p of fixed) if (fs.existsSync(p)) return p;
     return null;
   }
@@ -84,8 +171,8 @@ export function findBrowserBinary(override = process.env.NOVA_BROWSER_BIN) {
     const fixed = [
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-      '/Applications/Chromium.app/Contents/MacOS/Chromium',
       '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
       ...playwrightGlobs(),
     ];
     for (const p of fixed) if (fs.existsSync(p)) return p;
@@ -99,10 +186,10 @@ export function findBrowserBinary(override = process.env.NOVA_BROWSER_BIN) {
       path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
       path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
       path.join(la, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
       path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
       path.join(la, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
       ...playwrightGlobs(),
     ];
     for (const p of fixed) if (fs.existsSync(p)) return p;
@@ -264,50 +351,85 @@ const NEW_DOC_SCRIPT = `(() => {
   } catch {}
 })();`;
 
-// In-page JS injected to index visible interactive elements with 100% viewport CSS pixel accuracy.
+// High-precision DOM + Shadow DOM + same-origin <iframe> interactive element indexer with occlusion probing.
 const INDEX_SCRIPT = `(() => {
   const vw = window.innerWidth || 1280, vh = window.innerHeight || 860;
   const clean = (s) => String(s ?? '').replace(/\\s+/g, ' ').trim();
   const norm = (s) => clean(s).replace(/\\u2026/g, '...').slice(0, 120);
-  const INTERACTIVE = 'a[href],button,input:not([type="hidden"]),textarea,select,summary,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="radio"],[role="combobox"],[role="textbox"],[role="searchbox"],[role="option"],[role="switch"],[contenteditable="true"],[contenteditable=""],[onclick]';
-  const els = [];
+  const INTERACTIVE = 'a[href],button,input:not([type="hidden"]),textarea,select,summary,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="checkbox"],[role="radio"],[role="combobox"],[role="textbox"],[role="searchbox"],[role="option"],[role="switch"],[role="slider"],[contenteditable="true"],[contenteditable=""],[onclick],[tabindex]:not([tabindex="-1"])';
+
+  const entries = [];
   const seen = new Set();
-  const collect = (root) => {
-    if (!root) return;
+  const scrollers = [];
+  const frameTexts = [];
+
+  const collect = (root, doc, win, ox, oy, depth, inShadow = false) => {
+    if (!root || depth > 4) return;
     try {
       for (const el of root.querySelectorAll(INTERACTIVE)) {
-        if (!seen.has(el)) { seen.add(el); els.push(el); }
+        if (!seen.has(el)) { seen.add(el); entries.push({ el, doc, win, ox, oy, inShadow }); }
       }
       for (const el of root.querySelectorAll('*')) {
-        if (el.shadowRoot) collect(el.shadowRoot);
+        if (el.shadowRoot) collect(el.shadowRoot, doc, win, ox, oy, depth + 1, true);
+        if (el.tagName === 'IFRAME') {
+          try {
+            const fr = el.getBoundingClientRect();
+            const fdoc = el.contentDocument;
+            const fwin = el.contentWindow;
+            if (fdoc && fwin && fr.width > 12 && fr.height > 12) {
+              const ft = clean((fdoc.body?.innerText || '').slice(0, 400));
+              if (ft && frameTexts.length < 4) frameTexts.push(ft);
+              collect(fdoc, fdoc, fwin, ox + fr.left, oy + fr.top, depth + 1, false);
+            }
+          } catch {}
+        }
+        // Detect scrollable inner panes (sidebars, modals, chat panes, lists).
+        if (scrollers.length < 6 && el !== doc.body && el !== doc.documentElement && !el.closest?.('#__nova_browser_hud__')) {
+          const st = win.getComputedStyle(el);
+          if (st && /(auto|scroll)/.test(st.overflowY) && el.scrollHeight > el.clientHeight + 40 && el.clientHeight >= 100 && el.clientWidth >= 100) {
+            const r = el.getBoundingClientRect();
+            const gx = ox + r.left, gy = oy + r.top;
+            if (gx + r.width > 0 && gx < vw && gy + r.height > 0 && gy < vh) {
+              const lbl = norm(el.getAttribute?.('aria-label') || el.getAttribute?.('role') || el.id || el.tagName.toLowerCase());
+              const selector = el.id ? '#' + el.id : '';
+              scrollers.push({ label: lbl, ...(selector ? { selector } : {}), x: Math.round(gx + r.width / 2), y: Math.round(gy + r.height / 2), scrollY: Math.round(el.scrollTop), maxY: Math.round(el.scrollHeight - el.clientHeight) });
+            }
+          }
+        }
       }
     } catch {}
   };
-  collect(document);
+  collect(document, document, window, 0, 0, 0, false);
 
-  const labelFor = (el) => {
+  const labelFor = (el, doc) => {
     const aria = el.getAttribute?.('aria-label');
     if (aria) return norm(aria);
     const lblBy = el.getAttribute?.('aria-labelledby');
     if (lblBy) {
-      const txt = lblBy.split(/\\s+/).map((id) => document.getElementById(id)?.innerText ?? '').join(' ');
+      const txt = lblBy.split(/\\s+/).map((id) => doc.getElementById(id)?.innerText ?? '').join(' ');
       if (clean(txt)) return norm(txt);
     }
     if (el.id) {
       try {
-        const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+        const l = doc.querySelector('label[for="' + CSS.escape(el.id) + '"]');
         if (l && clean(l.innerText)) return norm(l.innerText);
       } catch {}
     }
     const wrapLabel = el.closest?.('label');
     if (wrapLabel && clean(wrapLabel.innerText)) return norm(wrapLabel.innerText);
-    if (el.getAttribute?.('placeholder')) return norm(el.getAttribute('placeholder'));
-    if (el.getAttribute?.('title')) return norm(el.getAttribute('title'));
-    if (el.getAttribute?.('alt')) return norm(el.getAttribute('alt'));
+    for (const attr of ['placeholder', 'title', 'data-tooltip', 'aria-description', 'alt']) {
+      const v = el.getAttribute?.(attr);
+      if (v) return norm(v);
+    }
+    const svgTitle = el.querySelector?.('svg title')?.textContent;
+    if (svgTitle && clean(svgTitle)) return norm(svgTitle);
+    const imgAlt = el.querySelector?.('img[alt]')?.getAttribute?.('alt');
+    if (imgAlt && clean(imgAlt)) return norm(imgAlt);
     const txt = clean(el.innerText || el.textContent || '');
     if (txt) return norm(txt);
     if (el.value && el.type !== 'password') return norm(el.value);
-    if (el.name) return norm(el.name);
+    const tid = el.getAttribute?.('data-testid') || el.name;
+    if (tid) return norm(tid);
     return '';
   };
 
@@ -324,40 +446,71 @@ const INDEX_SCRIPT = `(() => {
     return t;
   };
 
+  // Find an unoccluded clickable point inside the element (pierces open Shadow DOMs; checks center + 4 quadrants).
+  const probeHit = (el, doc, r) => {
+    const pts = [
+      [r.left + r.width / 2, r.top + r.height / 2],
+      [r.left + r.width * 0.25, r.top + r.height * 0.5],
+      [r.left + r.width * 0.75, r.top + r.height * 0.5],
+      [r.left + r.width * 0.5, r.top + r.height * 0.25],
+      [r.left + r.width * 0.5, r.top + r.height * 0.75],
+    ];
+    for (const [px, py] of pts) {
+      if (px < 1 || py < 1) continue;
+      let hit = doc.elementFromPoint(px, py);
+      let guard = 0;
+      while (hit && hit.shadowRoot && guard++ < 6) {
+        const inner = hit.shadowRoot.elementFromPoint(px, py);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      if (!hit || hit === el || el.contains(hit) || hit.contains(el)) return [px, py, true];
+      const hr = hit.getBoundingClientRect();
+      if (hr.width <= r.width * 1.5 && hr.height <= r.height * 1.5) return [px, py, true];
+    }
+    return [r.left + r.width / 2, r.top + r.height / 2, false];
+  };
+
   const items = [];
   const refs = [];
-  for (const el of els) {
-    if (items.length >= 120) break;
-    if (el.closest?.('#__nova_browser_hud__')) continue;
-    const st = getComputedStyle(el);
+  const FORM_ROLES = new Set(['text', 'search', 'email', 'password', 'url', 'tel', 'number', 'textarea', 'textbox', 'select', 'checkbox', 'radio', 'switch', 'combobox', 'searchbox', 'slider']);
+
+  for (const { el, doc, win, ox, oy, inShadow } of entries) {
+    if (items.length >= 140) break;
+    if (el.closest?.('#__nova_browser_hud__') || el.closest?.('#__nova_som_layer__')) continue;
+    const st = win.getComputedStyle(el);
     if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0 || st.pointerEvents === 'none') continue;
     const r = el.getBoundingClientRect();
     if (r.width < 4 || r.height < 4) continue;
-    if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
-    const cx = Math.max(1, Math.min(vw - 2, Math.round(r.left + r.width / 2)));
-    const cy = Math.max(1, Math.min(vh - 2, Math.round(r.top + r.height / 2)));
-    const hit = document.elementFromPoint(cx, cy);
-    if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) {
-      const hitRect = hit.getBoundingClientRect();
-      // Skip if covered by an unrelated opaque overlay/modal, allow tiny decorative icons inside wrapper.
-      if (hitRect.width > r.width * 1.5 && hitRect.height > r.height * 1.5) continue;
-    }
-    const label = labelFor(el);
+    const gl = ox + r.left, gt = oy + r.top, gr = gl + r.width, gb = gt + r.height;
+    if (gb < 0 || gt > vh || gr < 0 || gl > vw) continue;
+    const [lx, ly, visible] = probeHit(el, doc, r);
+    if (!visible) continue;
+    const cx = Math.max(1, Math.min(vw - 2, Math.round(ox + lx)));
+    const cy = Math.max(1, Math.min(vh - 2, Math.round(oy + ly)));
+    const label = labelFor(el, doc);
     const role = roleOf(el);
-    if (!label && !['text', 'search', 'email', 'password', 'url', 'tel', 'number', 'textarea', 'textbox', 'select', 'checkbox', 'radio'].includes(role)) continue;
-    refs.push(el);
+    if (!label && !FORM_ROLES.has(role) && role !== 'button') continue;
+    refs.push({ el, doc, win, ox, oy });
     const entry = {
       ref: refs.length,
       role,
       label: label || role,
       x: cx,
       y: cy,
+      left: Math.max(0, Math.round(gl)),
+      top: Math.max(0, Math.round(gt)),
       w: Math.round(r.width),
       h: Math.round(r.height),
+      ...(ox || oy ? { inFrame: true } : {}),
+      ...(inShadow ? { inShadow: true } : {}),
     };
-    if (['text', 'search', 'email', 'url', 'tel', 'number', 'textarea', 'textbox', 'select'].includes(role)) {
+    if (['text', 'search', 'email', 'url', 'tel', 'number', 'textarea', 'textbox', 'select', 'searchbox', 'combobox'].includes(role)) {
       const val = el.tagName === 'SELECT' ? (el.options?.[el.selectedIndex]?.text || el.value || '') : (el.isContentEditable ? el.innerText : el.value);
       if (val) entry.value = norm(val);
+    }
+    if (el.tagName === 'SELECT') {
+      entry.options = [...(el.options || [])].slice(0, 12).map((o) => norm(o.text || o.value));
     }
     if (role === 'checkbox' || role === 'radio' || role === 'switch') {
       entry.checked = !!(el.checked ?? (el.getAttribute('aria-checked') === 'true'));
@@ -367,7 +520,8 @@ const INDEX_SCRIPT = `(() => {
   }
   window.__novaRefs = refs;
 
-  const pageText = clean((document.body?.innerText || '').slice(0, 2200));
+  const mainText = clean((document.body?.innerText || '').slice(0, 2000));
+  const pageText = frameTexts.length ? clean(mainText + ' | [iframe] ' + frameTexts.join(' | ')) : mainText;
   const errors = Array.isArray(window.__novaErrors) ? window.__novaErrors.slice(-10) : [];
   return {
     url: location.href,
@@ -375,33 +529,62 @@ const INDEX_SCRIPT = `(() => {
     viewport: { width: vw, height: vh },
     scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY), maxY: Math.max(0, Math.round((document.documentElement?.scrollHeight || vh) - vh)) },
     elements: items,
+    scrollers,
     errors,
     pageText: pageText.slice(0, 1400),
   };
 })()`;
 
-const HUD_SHOW_SCRIPT = (x, y, click) => `(() => {
+// Stamp crisp Set-of-Marks (SoM) numeric badges onto the viewport strictly for the vision screenshot frame, then remove.
+const SOM_STAMP_SCRIPT = (elements) => `(() => {
+  try {
+    let layer = document.getElementById('__nova_som_layer__');
+    if (layer) layer.remove();
+    layer = document.createElement('div');
+    layer.id = '__nova_som_layer__';
+    layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;';
+    const items = ${JSON.stringify(elements.slice(0, 90).map((e) => ({ ref: e.ref, l: e.left, t: e.top, w: e.w, h: e.h })))};
+    const placed = [];
+    for (const it of items) {
+      const bx = Math.max(1, Math.min((window.innerWidth || 1280) - 24, it.l));
+      const by = Math.max(1, Math.min((window.innerHeight || 860) - 16, it.t - 1));
+      if (placed.some((p) => Math.abs(p[0] - bx) < 18 && Math.abs(p[1] - by) < 13)) continue;
+      placed.push([bx, by]);
+      const tag = document.createElement('div');
+      tag.textContent = String(it.ref);
+      tag.style.cssText = 'position:fixed;left:' + bx + 'px;top:' + by + 'px;padding:0 3.5px;min-width:14px;height:13px;line-height:13px;text-align:center;border-radius:3px;background:rgba(4,20,22,0.92);border:1px solid #78ffe2;color:#78ffe2;font:700 9.5px/13px ui-monospace,monospace;box-shadow:0 1px 3px rgba(0,0,0,0.6);';
+      layer.appendChild(tag);
+    }
+    (document.documentElement || document.body).appendChild(layer);
+  } catch {}
+})()`;
+
+const SOM_CLEAR_SCRIPT = `(() => { document.getElementById('__nova_som_layer__')?.remove(); })()`;
+
+const HUD_SHOW_SCRIPT = (x, y, click, status = '') => `(() => {
   try {
     let hud = document.getElementById('__nova_browser_hud__');
     if (!hud) {
       hud = document.createElement('div');
       hud.id = '__nova_browser_hud__';
       hud.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;';
-      hud.innerHTML = '<div id="__nova_cursor__" style="position:fixed;left:0;top:0;width:24px;height:24px;transform:translate(-40px,-40px);transition:transform 200ms cubic-bezier(.2,.8,.2,1);filter:drop-shadow(0 2px 6px rgba(0,220,190,.65));">'
-        + '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M4 3l15 9.5-6.6 1.7-3.2 6.3z" fill="#78ffe2" stroke="#062220" stroke-width="1.8" stroke-linejoin="round"/></svg></div>'
-        + '<div id="__nova_badge__" style="position:fixed;right:12px;bottom:12px;padding:5px 10px;border-radius:999px;background:rgba(7,24,23,0.88);border:1px solid rgba(120,255,226,0.45);color:#aefdf0;font:600 11px/1.2 ui-monospace,monospace;letter-spacing:.03em;box-shadow:0 4px 14px rgba(0,0,0,.35);">NOVA BROWSER · You can click anytime</div>';
+      hud.innerHTML = '<div id="__nova_cursor__" style="position:fixed;left:0;top:0;width:24px;height:24px;transform:translate(-40px,-40px);transition:transform 90ms linear;filter:drop-shadow(0 2px 8px rgba(120,255,226,.8));">'
+        + '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M4 3l15 9.5-6.6 1.7-3.2 6.3z" fill="#78ffe2" stroke="#04191b" stroke-width="1.8" stroke-linejoin="round"/></svg></div>'
+        + '<div id="__nova_badge__" style="position:fixed;right:12px;bottom:12px;display:flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;background:rgba(5,20,23,0.92);border:1px solid rgba(120,255,226,0.5);color:#d7fff6;font:600 11px/1.2 ui-monospace,monospace;letter-spacing:.03em;box-shadow:0 6px 20px rgba(0,0,0,.45);backdrop-filter:blur(8px);"><span style="width:7px;height:7px;border-radius:50%;background:#78ffe2;box-shadow:0 0 8px #78ffe2;display:inline-block;"></span><span id="__nova_badge_txt__">NOVA BROWSER · You can click anytime</span></div>';
       (document.documentElement || document.body).appendChild(hud);
     }
     hud.style.display = 'block';
+    const btxt = document.getElementById('__nova_badge_txt__');
+    if (btxt) btxt.textContent = ${JSON.stringify(status ? `NOVA BROWSER · ${status}` : 'NOVA BROWSER · You can click anytime')};
     const cur = document.getElementById('__nova_cursor__');
     if (cur && Number.isFinite(${Number(x)}) && Number.isFinite(${Number(y)})) {
       cur.style.transform = 'translate(' + Math.round(${Number(x)} - 3) + 'px,' + Math.round(${Number(y)} - 3) + 'px)';
     }
     if (${click ? 'true' : 'false'}) {
       const ring = document.createElement('div');
-      ring.style.cssText = 'position:fixed;left:' + Math.round(${Number(x)} - 14) + 'px;top:' + Math.round(${Number(y)} - 14) + 'px;width:28px;height:28px;border-radius:50%;border:2px solid #78ffe2;box-shadow:0 0 12px rgba(120,255,226,.7);transform:scale(0.35);opacity:0.95;transition:transform 260ms ease-out,opacity 260ms ease-out;';
+      ring.style.cssText = 'position:fixed;left:' + Math.round(${Number(x)} - 14) + 'px;top:' + Math.round(${Number(y)} - 14) + 'px;width:28px;height:28px;border-radius:50%;border:2px solid #78ffe2;box-shadow:0 0 14px rgba(120,255,226,.8);transform:scale(0.35);opacity:0.95;transition:transform 260ms ease-out,opacity 260ms ease-out;';
       hud.appendChild(ring);
-      requestAnimationFrame(() => { ring.style.transform = 'scale(1.45)'; ring.style.opacity = '0'; });
+      requestAnimationFrame(() => { ring.style.transform = 'scale(1.5)'; ring.style.opacity = '0'; });
       setTimeout(() => ring.remove(), 300);
     }
   } catch {}
@@ -412,7 +595,7 @@ const HUD_TOGGLE_SCRIPT = (visible) => `(() => {
   if (h) h.style.display = ${visible ? "'block'" : "'none'"};
 })()`;
 
-/** Create a dedicated visible Nova Browser controller. */
+/** Create a dedicated visible custom-branded Nova Browser controller. */
 export function createNovaBrowser({
   profileDir = path.join(DIR, 'browser-profile'),
   headless = false,
@@ -429,6 +612,9 @@ export function createNovaBrowser({
   let browserUa = '';
   let cursorPos = { x: Math.round(width / 2), y: Math.round(height / 2) };
   const cdpErrors = [];
+  const inflight = new Map(); // requestId -> timestamp
+  let lastNetActivity = 0;
+
   const pushCdpError = (msg) => {
     const s = String(msg ?? '').replace(/\s+/g, ' ').trim().slice(0, 260);
     if (!s) return;
@@ -459,10 +645,12 @@ export function createNovaBrowser({
   async function connectToTarget(target) {
     if (pageCdp && !pageCdp.closed && activeTargetId === target.id) return pageCdp;
     pageCdp?.close();
+    inflight.clear();
     const client = new CdpClient(target.webSocketDebuggerUrl);
     await client.connect();
     await client.send('Page.enable');
     await client.send('Runtime.enable');
+    await client.send('Network.enable').catch(() => {});
     await client.send('Log.enable').catch(() => {});
     if (headless && browserUa) {
       await client.send('Emulation.setUserAgentOverride', {
@@ -472,6 +660,21 @@ export function createNovaBrowser({
     }
     await client.send('Page.addScriptToEvaluateOnNewDocument', { source: NEW_DOC_SCRIPT }).catch(() => {});
     await client.send('Runtime.evaluate', { expression: NEW_DOC_SCRIPT }).catch(() => {});
+    client.on('Network.requestWillBeSent', (p) => {
+      if (p?.type === 'WebSocket' || p?.type === 'EventSource') return;
+      if (p?.requestId) { inflight.set(p.requestId, Date.now()); lastNetActivity = Date.now(); }
+    });
+    const finishReq = (p) => {
+      if (p?.requestId) inflight.delete(p.requestId);
+      lastNetActivity = Date.now();
+    };
+    client.on('Network.loadingFinished', finishReq);
+    client.on('Network.loadingFailed', (p) => {
+      finishReq(p);
+      if (p?.errorText && !/ERR_ABORTED/i.test(p.errorText) && p?.type && ['Document', 'XHR', 'Fetch', 'Script'].includes(p.type)) {
+        pushCdpError(`Network ${p.type}: ${p.errorText}`);
+      }
+    });
     client.on('Runtime.exceptionThrown', (p) => {
       const d = p?.exceptionDetails;
       const msg = d?.exception?.description || d?.text || 'Uncaught exception';
@@ -492,7 +695,8 @@ export function createNovaBrowser({
     }
     let pages = await listPages();
     if (!pages.length) {
-      await fetch(`${baseHttp()}/json/new?about:blank`, { method: 'PUT' }).catch(() => fetch(`${baseHttp()}/json/new?about:blank`));
+      await fetch(`${baseHttp()}/json/new?${encodeURIComponent(NOVA_START_PAGE)}`, { method: 'PUT' })
+        .catch(() => fetch(`${baseHttp()}/json/new?about:blank`));
       await sleep(250);
       pages = await listPages();
     }
@@ -506,9 +710,10 @@ export function createNovaBrowser({
     launching = (async () => {
       const bin = findBrowserBinary(binary);
       if (!bin) {
-        throw new Error('No Chromium-based browser found (install Chrome, Chromium, Brave, or Edge, or set NOVA_BROWSER_BIN).');
+        throw new Error('No Chromium-based browser found (install Chrome, Brave, Edge, or Chromium, or set NOVA_BROWSER_BIN).');
       }
       fs.mkdirSync(profileDir, { recursive: true });
+      applyNovaBrowserTheme(profileDir);
       const resolvedProfile = (fs.realpathSync.native ?? fs.realpathSync)(profileDir);
       const activePortFile = path.join(resolvedProfile, 'DevToolsActivePort');
       try { fs.unlinkSync(activePortFile); } catch {}
@@ -527,12 +732,13 @@ export function createNovaBrowser({
         '--disable-background-timer-throttling',
         '--disable-renderer-backgrounding',
         '--disable-backgrounding-occluded-windows',
+        '--force-dark-mode',
         '--lang=en-US',
+        ...(process.platform === 'linux' ? ['--class=NovaBrowser', '--password-store=basic'] : []),
         ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
-        ...(process.platform === 'linux' ? ['--password-store=basic'] : []),
         ...(headless ? ['--headless=new', '--disable-gpu', '--disable-dev-shm-usage', '--no-sandbox'] : ['--new-window']),
         ...(!headless && process.platform === 'linux' && (process.getuid?.() === 0 || process.env.CI) ? ['--no-sandbox'] : []),
-        'about:blank',
+        NOVA_START_PAGE,
       ];
       const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
       proc = child;
@@ -555,7 +761,6 @@ export function createNovaBrowser({
           try { child.kill('SIGKILL'); } catch {}
           finish(new Error(`Nova Browser took too long to start. ${buf.slice(-240)}`));
         }, 15_000);
-        // Poll DevToolsActivePort (essential on Windows where GUI Chrome detaches stderr, and fallback on Linux/macOS).
         const poll = setInterval(() => {
           try {
             if (fs.existsSync(activePortFile)) {
@@ -574,7 +779,6 @@ export function createNovaBrowser({
         });
       });
       debugPort = wsBrowser;
-      // Read the real browser User-Agent and strip HeadlessChrome so standard sites recognize a normal Chrome browser.
       try {
         const vr = await fetch(`${baseHttp()}/json/version`, { signal: AbortSignal.timeout(2500) });
         if (vr.ok) {
@@ -595,33 +799,49 @@ export function createNovaBrowser({
     return r.result?.value;
   }
 
-  async function waitForSettle(cdp, maxMs = 4500) {
+  /** Wait for readyState === 'complete' AND network idle (pruning stale >5s requests) + paint settle. */
+  async function waitForSettle(cdp, maxMs = 5500) {
     const deadline = Date.now() + maxMs;
+    const minWait = Date.now() + 140;
     while (Date.now() < deadline) {
+      const now = Date.now();
+      for (const [id, ts] of inflight) if (now - ts > 4500) inflight.delete(id);
+      let ready = false;
       try {
         const st = await evalJs(cdp, 'document.readyState');
-        if (st === 'complete' || st === 'interactive') break;
+        ready = st === 'complete';
       } catch { break; }
-      await sleep(120);
+      const netQuiet = inflight.size === 0 && (now - lastNetActivity >= 220);
+      if (ready && netQuiet && now >= minWait) break;
+      await sleep(90);
     }
-    await sleep(250);
+    // Wait two animation frames so SPA DOM updates & layout measurements stabilize.
+    await evalJs(cdp, 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))').catch(() => {});
   }
 
-  async function snapshot({ includeImage = true, fullPage = false } = {}) {
+  async function snapshot({ includeImage = true, fullPage = false, showTags = true } = {}) {
     const cdp = await ensurePage();
-    // Ensure HUD badge is present when visible, but hide it during the screenshot frame so it never covers page pixels.
     if (!headless) await evalJs(cdp, HUD_TOGGLE_SCRIPT(false)).catch(() => {});
     const info = await evalJs(cdp, INDEX_SCRIPT);
     let image = null;
     if (includeImage) {
-      const shot = await cdp.send('Page.captureScreenshot', {
-        format: 'jpeg',
-        quality: 80,
-        ...(fullPage ? { captureBeyondViewport: true } : {}),
-      });
-      if (shot?.data) image = { data: shot.data, mediaType: 'image/jpeg' };
+      if (showTags && info.elements?.length) {
+        await evalJs(cdp, SOM_STAMP_SCRIPT(info.elements)).catch(() => {});
+      }
+      try {
+        const shot = await cdp.send('Page.captureScreenshot', {
+          format: 'jpeg',
+          quality: 84,
+          ...(fullPage ? { captureBeyondViewport: true } : {}),
+        });
+        if (shot?.data) image = { data: shot.data, mediaType: 'image/jpeg' };
+      } finally {
+        if (showTags && info.elements?.length) {
+          await evalJs(cdp, SOM_CLEAR_SCRIPT).catch(() => {});
+        }
+      }
     }
-    if (!headless) await evalJs(cdp, HUD_SHOW_SCRIPT(-40, -40, false)).catch(() => {});
+    if (!headless) await evalJs(cdp, HUD_SHOW_SCRIPT(cursorPos.x, cursorPos.y, false)).catch(() => {});
 
     const lines = [
       `Nova Browser — ${info.title || '(untitled)'}`,
@@ -629,15 +849,20 @@ export function createNovaBrowser({
       `Viewport: ${info.viewport.width}x${info.viewport.height} · Scroll: ${info.scroll.y}/${info.scroll.maxY}px`,
     ];
     if (info.elements?.length) {
-      lines.push('Interactive elements (use browser_click / browser_type with ref number):');
+      lines.push('Interactive elements (numbered badges match the screenshot — pass ref to browser_click / browser_type / browser_select):');
       for (const e of info.elements) {
         const val = e.value ? ` = "${e.value}"` : '';
         const chk = e.checked !== undefined ? (e.checked ? ' [checked]' : ' [unchecked]') : '';
         const dis = e.disabled ? ' [disabled]' : '';
-        lines.push(`[${e.ref}] ${e.role} "${e.label}"${val}${chk}${dis} (${e.x},${e.y})`);
+        const frm = e.inFrame ? ' [iframe]' : '';
+        const opts = e.options?.length ? ` options=[${e.options.slice(0, 6).join(', ')}]` : '';
+        lines.push(`[${e.ref}] ${e.role} "${e.label}"${val}${chk}${dis}${frm}${opts} (${e.x},${e.y})`);
       }
     } else {
       lines.push('(No interactive elements indexed on this viewport — you can still click by x,y or scroll.)');
+    }
+    if (info.scrollers?.length) {
+      lines.push(`Scrollable containers: ${info.scrollers.map((s) => `"${s.label}" at (${s.x},${s.y}) ${s.scrollY}/${s.maxY}px`).join('; ')}`);
     }
     const mergedErrors = [...new Set([...(info.errors ?? []), ...cdpErrors.slice(-10)])].slice(-12);
     if (mergedErrors.length) {
@@ -653,6 +878,7 @@ export function createNovaBrowser({
   async function goto(url) {
     const cleanUrl = normalizeBrowserUrl(url);
     cdpErrors.length = 0;
+    inflight.clear();
     const cdp = await ensurePage();
     await cdp.send('Page.navigate', { url: cleanUrl });
     await waitForSettle(cdp, 9000);
@@ -660,11 +886,10 @@ export function createNovaBrowser({
   }
 
   /** Glide the isolated virtual browser cursor smoothly along an eased quadratic Bezier path (0 OS cursor conflict). */
-  async function smoothMove(cdp, toX, toY, { clickRipple = false } = {}) {
+  async function smoothMove(cdp, toX, toY, { clickRipple = false, status = '' } = {}) {
     const sx = cursorPos.x, sy = cursorPos.y;
     const dist = Math.hypot(toX - sx, toY - sy);
     const steps = headless ? 2 : Math.max(5, Math.min(12, Math.round(dist / 55)));
-    // Subtle perpendicular arc so movement looks natural and fluid.
     const mx = (sx + toX) / 2 + (sy - toY) * 0.08;
     const my = (sy + toY) / 2 + (toX - sx) * 0.08;
     const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
@@ -675,60 +900,123 @@ export function createNovaBrowser({
       const py = Math.round(u * u * sy + 2 * u * t * my + t * t * toY);
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: px, y: py, button: 'none', clickCount: 0 });
       if (!headless && (i === steps || i % 2 === 0)) {
-        await evalJs(cdp, HUD_SHOW_SCRIPT(px, py, clickRipple && i === steps)).catch(() => {});
+        await evalJs(cdp, HUD_SHOW_SCRIPT(px, py, clickRipple && i === steps, status)).catch(() => {});
       }
-      if (!headless && i < steps) await sleep(14);
+      if (!headless && i < steps) await sleep(12);
     }
     cursorPos = { x: toX, y: toY };
   }
 
+  /** Occlusion-aware target resolver (handles refs across iframes/Shadow DOM, CSS selectors, text labels, and sticky-header avoidance). */
   async function resolveTarget(cdp, { ref, text, selector, x, y }) {
     if (typeof x === 'number' && typeof y === 'number') {
       return { x: Math.round(x), y: Math.round(y), label: `(${Math.round(x)}, ${Math.round(y)})` };
     }
     const numRef = typeof ref === 'number' ? ref : (typeof ref === 'string' && /^e?\d+$/i.test(ref.trim()) ? Number(ref.trim().replace(/^e/i, '')) : null);
-    const expr = `(() => {
+    const expr = `(async () => {
       const ref = ${numRef != null && Number.isFinite(numRef) ? numRef : 'null'};
       const sel = ${selector ? JSON.stringify(String(selector)) : 'null'};
       const txt = ${text ? JSON.stringify(String(text)) : 'null'};
       const norm = (s) => String(s ?? '').replace(/\\s+/g, ' ').replace(/\\u2026/g, '...').trim().toLowerCase();
-      let el = null;
+      const raf2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+      let hit = null; // { el, doc, win, ox, oy }
       if (ref != null && Array.isArray(window.__novaRefs) && window.__novaRefs[ref - 1]) {
-        el = window.__novaRefs[ref - 1];
-        if (el && !el.isConnected) el = null;
+        const cand = window.__novaRefs[ref - 1];
+        if (cand?.el?.isConnected) hit = cand;
       }
-      if (!el && sel) {
-        try { el = document.querySelector(sel); } catch {}
+      if (!hit && sel) {
+        try {
+          const el = document.querySelector(sel);
+          if (el) hit = { el, doc: document, win: window, ox: 0, oy: 0 };
+        } catch {}
+        if (!hit) {
+          // Search same-origin iframes too.
+          for (const fr of document.querySelectorAll('iframe')) {
+            try {
+              const el = fr.contentDocument?.querySelector(sel);
+              if (el) {
+                const frRect = fr.getBoundingClientRect();
+                hit = { el, doc: fr.contentDocument, win: fr.contentWindow, ox: frRect.left, oy: frRect.top };
+                break;
+              }
+            } catch {}
+          }
+        }
       }
-      if (!el && txt) {
+      if (!hit && txt) {
         const q = norm(txt);
         const list = Array.isArray(window.__novaRefs) && window.__novaRefs.length
-          ? window.__novaRefs.filter((n) => n && n.isConnected)
-          : [...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="option"],[tabindex]')];
-        const labelOf = (n) => norm(n.getAttribute?.('aria-label') || n.getAttribute?.('placeholder') || n.getAttribute?.('title') || n.innerText || n.textContent || n.value || '');
-        el = list.find((n) => labelOf(n) === q)
-          || list.find((n) => labelOf(n).startsWith(q))
-          || list.find((n) => labelOf(n).includes(q));
-        if (!el) {
-          // Fallback: visible text node match
+          ? window.__novaRefs.filter((c) => c?.el?.isConnected)
+          : [...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="option"],[tabindex]')].map((el) => ({ el, doc: document, win: window, ox: 0, oy: 0 }));
+        const labelOf = (c) => {
+          const n = c.el;
+          return norm(n.getAttribute?.('aria-label') || n.getAttribute?.('placeholder') || n.getAttribute?.('title') || n.innerText || n.textContent || n.value || '');
+        };
+        hit = list.find((c) => labelOf(c) === q)
+          || list.find((c) => labelOf(c).startsWith(q))
+          || list.find((c) => labelOf(c).includes(q));
+        if (!hit) {
           const w = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_ELEMENT);
           let cur;
           while ((cur = w.nextNode())) {
             const r = cur.getBoundingClientRect();
             if (r.width < 4 || r.height < 4) continue;
             const t = norm(cur.innerText || '');
-            if (t === q || (t.includes(q) && t.length < q.length + 40)) { el = cur; break; }
+            if (t === q || (t.includes(q) && t.length < q.length + 40)) { hit = { el: cur, doc: document, win: window, ox: 0, oy: 0 }; break; }
           }
         }
       }
-      if (!el) return null;
-      try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch {}
-      const r = el.getBoundingClientRect();
+      if (!hit) return null;
+      const { el, doc, win } = hit;
+      let ox = hit.ox || 0, oy = hit.oy || 0;
       const vw = window.innerWidth || 1280, vh = window.innerHeight || 860;
-      const cx = Math.max(1, Math.min(vw - 2, Math.round(r.left + r.width / 2)));
-      const cy = Math.max(1, Math.min(vh - 2, Math.round(r.top + r.height / 2)));
+      let r = el.getBoundingClientRect();
+      // Scroll into center only if off-viewport or near extreme edges.
+      if (oy + r.top < 36 || oy + r.bottom > vh - 24 || ox + r.left < 0 || ox + r.right > vw) {
+        try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch {}
+        await raf2();
+        // Refresh iframe offset if inside iframe.
+        if (doc !== document && win.frameElement) {
+          const fr = win.frameElement.getBoundingClientRect();
+          ox = fr.left; oy = fr.top;
+        }
+        r = el.getBoundingClientRect();
+      }
+      // Sticky-header avoidance: if center is covered by a top sticky bar, scroll up slightly and re-measure.
+      let lx = r.left + r.width / 2, ly = r.top + r.height / 2;
+      const topHit = doc.elementFromPoint(lx, ly);
+      if (topHit && topHit !== el && !el.contains(topHit) && !topHit.contains(el)) {
+        const hr = topHit.getBoundingClientRect();
+        if (hr.top <= 4 && hr.height <= 140) {
+          win.scrollBy(0, -(hr.height + 28));
+          await raf2();
+          r = el.getBoundingClientRect();
+          lx = r.left + r.width / 2; ly = r.top + r.height / 2;
+        }
+      }
+    // Pick first unoccluded interior point if center is still partially covered (piercing Shadow DOM).
+      const probes = [
+        [r.left + r.width / 2, r.top + r.height / 2],
+        [r.left + r.width * 0.25, r.top + r.height * 0.5],
+        [r.left + r.width * 0.75, r.top + r.height * 0.5],
+        [r.left + r.width * 0.5, r.top + r.height * 0.25],
+        [r.left + r.width * 0.5, r.top + r.height * 0.75],
+      ];
+      for (const [px, py] of probes) {
+        let h = doc.elementFromPoint(px, py), g = 0;
+        while (h && h.shadowRoot && g++ < 6) {
+          const inn = h.shadowRoot.elementFromPoint(px, py);
+          if (!inn || inn === h) break;
+          h = inn;
+        }
+        if (!h || h === el || el.contains(h) || h.contains(el)) { lx = px; ly = py; break; }
+      }
+      const cx = Math.max(1, Math.min(vw - 2, Math.round(ox + lx)));
+      const cy = Math.max(1, Math.min(vh - 2, Math.round(oy + ly)));
       const label = String(el.getAttribute?.('aria-label') || el.getAttribute?.('placeholder') || el.innerText || el.value || el.tagName || '').replace(/\\s+/g, ' ').trim().slice(0, 100);
-      return { x: cx, y: cy, label };
+      window.__novaLastEl = el;
+      return { x: cx, y: cy, label, tag: el.tagName.toLowerCase(), isContentEditable: !!el.isContentEditable };
     })()`;
     const target = await evalJs(cdp, expr);
     if (!target) {
@@ -744,20 +1032,87 @@ export function createNovaBrowser({
 
   async function click({ ref, text, selector, x, y, button = 'left', double = false } = {}) {
     const cdp = await ensurePage();
+    const beforeUrl = await evalJs(cdp, 'location.href').catch(() => '');
     const target = await resolveTarget(cdp, { ref, text, selector, x, y });
-    await smoothMove(cdp, target.x, target.y, { clickRipple: true });
-    if (!headless) await sleep(45);
+    await smoothMove(cdp, target.x, target.y, { clickRipple: true, status: `Clicking ${target.label.slice(0, 26)}` });
+    if (!headless) await sleep(35);
     const btn = button === 'right' ? 'right' : button === 'middle' ? 'middle' : 'left';
     const clicks = double ? 2 : 1;
     for (let i = 1; i <= clicks; i++) {
       await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: btn, clickCount: i });
-      await sleep(25);
+      await sleep(22);
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: btn, clickCount: i });
       if (i < clicks) await sleep(40);
     }
-    await waitForSettle(cdp, 2500);
+    await waitForSettle(cdp, 3000);
     const snap = await snapshot();
-    return { ...snap, clicked: target };
+    const navigated = beforeUrl && snap.url && snap.url !== beforeUrl;
+    return { ...snap, clicked: target, navigated };
+  }
+
+  async function hover({ ref, text, selector, x, y } = {}) {
+    const cdp = await ensurePage();
+    const target = await resolveTarget(cdp, { ref, text, selector, x, y });
+    await smoothMove(cdp, target.x, target.y, { clickRipple: false, status: `Hovering ${target.label.slice(0, 26)}` });
+    await sleep(260);
+    const snap = await snapshot();
+    return { ...snap, hovered: target };
+  }
+
+  async function selectOption({ ref, selector, label, option, value, index } = {}) {
+    const cdp = await ensurePage();
+    const target = await resolveTarget(cdp, { ref, text: label, selector });
+    await smoothMove(cdp, target.x, target.y, { clickRipple: true, status: `Selecting ${String(option ?? value ?? '').slice(0, 22)}` });
+    const chosen = await evalJs(cdp, `(() => {
+      const el = window.__novaLastEl;
+      if (!el || el.tagName !== 'SELECT') return { error: 'Target is not a <select> dropdown.' };
+      const opts = [...el.options];
+      const wantVal = ${value != null ? JSON.stringify(String(value)) : 'null'};
+      const wantOpt = ${option != null ? JSON.stringify(String(option)) : 'null'};
+      const wantIdx = ${typeof index === 'number' ? index : 'null'};
+      const norm = (s) => String(s ?? '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      let pick = null;
+      if (wantIdx != null && opts[wantIdx]) pick = opts[wantIdx];
+      else if (wantVal != null) pick = opts.find((o) => o.value === wantVal || norm(o.value) === norm(wantVal));
+      if (!pick && wantOpt != null) {
+        const q = norm(wantOpt);
+        pick = opts.find((o) => norm(o.text) === q) || opts.find((o) => norm(o.text).includes(q)) || opts.find((o) => norm(o.value) === q);
+      }
+      if (!pick) return { error: 'No matching option. Available: ' + opts.map((o) => o.text).slice(0, 12).join(', ') };
+      el.focus();
+      el.value = pick.value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { value: pick.value, text: pick.text };
+    })()`);
+    if (chosen?.error) throw new Error(chosen.error);
+    await waitForSettle(cdp, 1800);
+    const snap = await snapshot();
+    return { ...snap, selected: chosen };
+  }
+
+  async function drag({ fromRef, fromX, fromY, toRef, toX, toY, steps = 12 } = {}) {
+    const cdp = await ensurePage();
+    const from = await resolveTarget(cdp, { ref: fromRef, x: fromX, y: fromY });
+    const to = await resolveTarget(cdp, { ref: toRef, x: toX, y: toY });
+    await smoothMove(cdp, from.x, from.y, { status: 'Dragging' });
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', clickCount: 1 });
+    await sleep(30);
+    const n = headless ? 4 : Math.max(6, Math.min(20, Number(steps) || 12));
+    for (let i = 1; i <= n; i++) {
+      const t = i / n;
+      const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      const px = Math.round(from.x + (to.x - from.x) * ease);
+      const py = Math.round(from.y + (to.y - from.y) * ease);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: px, y: py, button: 'left', buttons: 1, clickCount: 0 });
+      if (!headless && i % 2 === 0) await evalJs(cdp, HUD_SHOW_SCRIPT(px, py, false, 'Dragging')).catch(() => {});
+      await sleep(headless ? 6 : 16);
+    }
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', clickCount: 1 });
+    cursorPos = { x: to.x, y: to.y };
+    await waitForSettle(cdp, 1800);
+    const snap = await snapshot();
+    return { ...snap, dragged: { from, to } };
   }
 
   async function type({ text, ref, label, selector, clear = false, pressEnter = false } = {}) {
@@ -765,11 +1120,12 @@ export function createNovaBrowser({
     let target = null;
     if (ref != null || label || selector) {
       target = await resolveTarget(cdp, { ref, text: label, selector });
-      await smoothMove(cdp, target.x, target.y, { clickRipple: true });
+      await smoothMove(cdp, target.x, target.y, { clickRipple: true, status: `Typing into ${target.label.slice(0, 22)}` });
       await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: 'left', clickCount: 1 });
-      await sleep(20);
+      await sleep(18);
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', clickCount: 1 });
-      await sleep(60);
+      await evalJs(cdp, 'try { window.__novaLastEl?.focus?.(); } catch {}').catch(() => {});
+      await sleep(45);
     }
     if (clear) {
       const mod = process.platform === 'darwin' ? 4 : 2;
@@ -777,39 +1133,80 @@ export function createNovaBrowser({
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: mod });
       await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      await sleep(25);
     }
     const str = String(text ?? '');
     if (str) {
       await cdp.send('Input.insertText', { text: str });
     }
-    const readback = await evalJs(cdp, `(() => {
-      const a = document.activeElement;
+    const deepActiveExpr = `(() => {
+      let a = document.activeElement, g = 0;
+      while (a && g++ < 8) {
+        if (a.shadowRoot?.activeElement) { a = a.shadowRoot.activeElement; continue; }
+        if (a.tagName === 'IFRAME') {
+          try { if (a.contentDocument?.activeElement) { a = a.contentDocument.activeElement; continue; } } catch {}
+        }
+        break;
+      }
+      return a && a !== document.body && a.tagName !== 'IFRAME' && a.tagName !== 'HTML' ? a : window.__novaLastEl;
+    })()`;
+    const readActive = () => evalJs(cdp, `(() => {
+      const a = ${deepActiveExpr};
       if (!a) return '';
       if ('value' in a && a.type !== 'password') return String(a.value ?? '');
       if (a.isContentEditable) return String(a.innerText ?? '');
       return '';
     })()`).catch(() => '');
+    let readback = await readActive();
+    // React / Vue controlled input fallback when Input.insertText was dropped (supports iframes & Shadow DOM).
+    if (str && !readback.includes(str.slice(0, 20))) {
+      await evalJs(cdp, `(() => {
+        const a = ${deepActiveExpr};
+        if (!a) return;
+        const win = a.ownerDocument?.defaultView || window;
+        const val = ${JSON.stringify(str)};
+        if ('value' in a) {
+          const proto = a.tagName === 'TEXTAREA' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+          const next = ${clear ? 'val' : '(a.value || "") + val'};
+          if (setter) setter.call(a, next); else a.value = next;
+          a.dispatchEvent(new win.Event('input', { bubbles: true }));
+          a.dispatchEvent(new win.Event('change', { bubbles: true }));
+        } else if (a.isContentEditable) {
+          if (${clear ? 'true' : 'false'}) a.textContent = val;
+          else a.textContent = (a.textContent || '') + val;
+          a.dispatchEvent(new win.InputEvent('input', { bubbles: true, data: val, inputType: 'insertText' }));
+        }
+      })()`).catch(() => {});
+      readback = await readActive();
+    }
     if (pressEnter) {
       await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-      await waitForSettle(cdp, 3000);
+      await waitForSettle(cdp, 3500);
     } else {
-      await sleep(150);
+      await sleep(120);
     }
     const snap = await snapshot();
     const verified = !str || (typeof readback === 'string' && readback.includes(str.slice(0, 24)));
     return { ...snap, target, readback, verified };
   }
 
-  async function scroll({ direction = 'down', amount = 520, x = 640, y = 430 } = {}) {
+  async function scroll({ direction = 'down', amount = 520, ref, selector, x, y } = {}) {
     const cdp = await ensurePage();
+    let sx = Number.isFinite(x) ? x : 640;
+    let sy = Number.isFinite(y) ? y : 430;
+    if (ref != null || selector) {
+      const target = await resolveTarget(cdp, { ref, selector });
+      sx = target.x; sy = target.y;
+    }
     const amt = Math.max(80, Math.min(2400, Number(amount) || 520));
     const totalY = direction === 'up' ? -amt : direction === 'down' ? amt : 0;
     const totalX = direction === 'left' ? -amt : direction === 'right' ? amt : 0;
     const ticks = headless ? 1 : 5;
     for (let i = 0; i < ticks; i++) {
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: Math.round(totalX / ticks), deltaY: Math.round(totalY / ticks) });
-      if (ticks > 1) await sleep(32);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: sx, y: sy, deltaX: Math.round(totalX / ticks), deltaY: Math.round(totalY / ticks) });
+      if (ticks > 1) await sleep(28);
     }
     await sleep(160);
     return snapshot();
@@ -834,13 +1231,63 @@ export function createNovaBrowser({
       windowsVirtualKeyCode: k.keyCode,
       modifiers: k.modifiers,
     });
-    await waitForSettle(cdp, 1800);
+    await waitForSettle(cdp, 2200);
     return snapshot();
+  }
+
+  async function nav({ action = 'reload' } = {}) {
+    const cdp = await ensurePage();
+    if (action === 'reload') {
+      cdpErrors.length = 0;
+      await cdp.send('Page.reload', { ignoreCache: false });
+    } else if (action === 'back' || action === 'forward') {
+      const hist = await cdp.send('Page.getNavigationHistory');
+      const nextIdx = hist.currentIndex + (action === 'back' ? -1 : 1);
+      const entry = hist.entries?.[nextIdx];
+      if (!entry) throw new Error(`Cannot go ${action}: at the ${action === 'back' ? 'start' : 'end'} of tab history.`);
+      await cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+    } else {
+      throw new Error(`Unknown browser_nav action "${action}". Use back, forward, or reload.`);
+    }
+    await waitForSettle(cdp, 6000);
+    return snapshot();
+  }
+
+  async function waitFor({ text, selector, urlContains, timeoutMs = 8000, ms } = {}) {
+    const cdp = await ensurePage();
+    if (ms && !text && !selector && !urlContains) {
+      await sleep(Math.max(50, Math.min(15_000, Number(ms) || 500)));
+      return snapshot();
+    }
+    const cap = Math.max(300, Math.min(20_000, Number(timeoutMs) || 8000));
+    const deadline = Date.now() + cap;
+    let matched = false;
+    while (Date.now() < deadline) {
+      const ok = await evalJs(cdp, `(() => {
+        const wantText = ${text ? JSON.stringify(String(text).toLowerCase()) : 'null'};
+        const wantSel = ${selector ? JSON.stringify(String(selector)) : 'null'};
+        const wantUrl = ${urlContains ? JSON.stringify(String(urlContains).toLowerCase()) : 'null'};
+        if (wantUrl && !location.href.toLowerCase().includes(wantUrl)) return false;
+        if (wantSel) {
+          const el = document.querySelector(wantSel);
+          if (!el) return false;
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          if (st.display === 'none' || st.visibility === 'hidden' || r.width < 2 || r.height < 2) return false;
+        }
+        if (wantText && !(document.body?.innerText || '').toLowerCase().includes(wantText)) return false;
+        return true;
+      })()`).catch(() => false);
+      if (ok) { matched = true; break; }
+      await sleep(120);
+    }
+    const snap = await snapshot();
+    return { ...snap, waited: matched };
   }
 
   async function tabs({ action = 'list', index, url } = {}) {
     if (!(await isAlive())) {
-      if (action === 'new') return goto(url || 'about:blank');
+      if (action === 'new') return goto(url || NOVA_START_PAGE);
       return { tabs: [], text: 'Nova Browser is not open yet. Call browser_open first.' };
     }
     const pages = await listPages();
@@ -849,7 +1296,7 @@ export function createNovaBrowser({
       return { tabs: pages.map((p, i) => ({ index: i + 1, active: p.id === activeTargetId, title: p.title, url: p.url })), text: lines.join('\n') || 'No tabs open.' };
     }
     if (action === 'new') {
-      const targetUrl = url ? normalizeBrowserUrl(url) : 'about:blank';
+      const targetUrl = url ? normalizeBrowserUrl(url) : NOVA_START_PAGE;
       const created = await fetch(`${baseHttp()}/json/new?${encodeURIComponent(targetUrl)}`, { method: 'PUT' })
         .then((r) => (r.ok ? r.json() : fetch(`${baseHttp()}/json/new?${encodeURIComponent(targetUrl)}`).then((r2) => r2.json())));
       if (created?.id) {
@@ -908,9 +1355,14 @@ export function createNovaBrowser({
     snapshot,
     inspectTarget,
     click,
+    hover,
+    selectOption,
+    drag,
     type,
     scroll,
     pressKey,
+    nav,
+    waitFor,
     tabs,
     close,
   };
@@ -922,7 +1374,7 @@ export function createNovaBrowser({
   const camofoxSession = `nova-${process.pid}`;
   const camofoxApiKey = String(process.env.CAMOFOX_API_KEY || '');
   let camofoxTabId = null;
-  const camofoxTabs = []; // [{ id, url, title }]
+  const camofoxTabs = [];
   let activeEngine = 'chromium';
 
   const camofoxHeaders = () => ({
@@ -1021,6 +1473,17 @@ export function createNovaBrowser({
       const snap = await camofoxSnapshot();
       return { ...snap, clicked: { label: String(text || selector || camofoxRef(ref) || 'target') } };
     },
+    async hover({ ref, text, selector } = {}) {
+      if (!camofoxTabId) throw new Error('No open Camofox tab.');
+      await camofoxReq('POST', `/tabs/${encodeURIComponent(camofoxTabId)}/hover`, { userId: camofoxUser, ...(ref != null ? { ref: camofoxRef(ref) } : selector ? { selector } : { text }) }).catch(() => {});
+      return camofoxSnapshot();
+    },
+    async selectOption({ ref, selector, option, value } = {}) {
+      if (!camofoxTabId) throw new Error('No open Camofox tab.');
+      await camofoxReq('POST', `/tabs/${encodeURIComponent(camofoxTabId)}/select`, { userId: camofoxUser, ...(ref != null ? { ref: camofoxRef(ref) } : { selector }), value: value ?? option });
+      return camofoxSnapshot();
+    },
+    async drag() { throw new Error('browser_drag requires Nova Browser Chromium engine (call browser_open with engine: "chromium").'); },
     async type({ text, ref, label, selector, clear = false, pressEnter = false } = {}) {
       if (!camofoxTabId) throw new Error('No open Camofox tab.');
       const payload = { userId: camofoxUser, text: String(text ?? ''), clear: !!clear, submit: !!pressEnter };
@@ -1039,6 +1502,15 @@ export function createNovaBrowser({
     async pressKey(key) {
       if (!camofoxTabId) throw new Error('No open Camofox tab.');
       await camofoxReq('POST', `/tabs/${encodeURIComponent(camofoxTabId)}/press`, { userId: camofoxUser, key });
+      return camofoxSnapshot();
+    },
+    async nav({ action = 'reload' } = {}) {
+      if (!camofoxTabId) throw new Error('No open Camofox tab.');
+      await camofoxReq('POST', `/tabs/${encodeURIComponent(camofoxTabId)}/${action}`, { userId: camofoxUser });
+      return camofoxSnapshot();
+    },
+    async waitFor({ ms = 1000 } = {}) {
+      await sleep(Math.max(100, Math.min(10_000, Number(ms) || 1000)));
       return camofoxSnapshot();
     },
     async tabs({ action = 'list', index, url } = {}) {
@@ -1068,14 +1540,7 @@ export function createNovaBrowser({
         if (t.id === camofoxTabId) camofoxTabId = camofoxTabs[0]?.id ?? null;
         return { text: `Closed Camofox tab. ${camofoxTabs.length} tab${camofoxTabs.length === 1 ? '' : 's'} remaining.` };
       }
-      if (action === 'clear_data') {
-      const cdp = await ensurePage();
-      await cdp.send('Network.clearBrowserCookies').catch(() => {});
-      await cdp.send('Network.clearBrowserCache').catch(() => {});
-      await evalJs(cdp, 'try { localStorage.clear(); sessionStorage.clear(); } catch {}').catch(() => {});
-      return { text: 'Cleared Nova Browser cookies, cache, and site storage as requested.' };
-    }
-    throw new Error(`Unknown browser_tabs action: "${action}".`);
+      throw new Error(`Unknown browser_tabs action: "${action}".`);
     },
     async close() {
       for (const t of [...camofoxTabs]) {
@@ -1090,9 +1555,8 @@ export function createNovaBrowser({
     if (requested === 'chromium') { activeEngine = 'chromium'; return chromiumEngine; }
     if (requested === 'camofox') {
       if (await probeCamofox()) { activeEngine = 'camofox'; return camofoxEngine; }
-      throw new Error(`Camofox browser server isn't running at ${camofoxBase}. Start camofox-browser (default port 9377), set CAMOFOX_URL, or connect the Camofox MCP preset in Settings -> Abilities -> Connections (or call browser_open with engine: "chromium").`);
+      throw new Error(`Camofox browser server isn't running at ${camofoxBase}. Start camofox-browser (default port 9377), set CAMOFOX_URL, or call browser_open with engine: "chromium".`);
     }
-    // auto: prefer Camofox whenever a live camofox-browser server is running (avoids Chromium blocks), else dedicated visible Chromium CDP.
     if (await probeCamofox()) { activeEngine = 'camofox'; return camofoxEngine; }
     activeEngine = 'chromium';
     return chromiumEngine;
@@ -1107,9 +1571,14 @@ export function createNovaBrowser({
     snapshot: async (opts = {}) => (await (opts.engine ? pickEngine(opts.engine) : Promise.resolve(current()))).snapshot(opts),
     inspectTarget: (opts) => current().inspectTarget(opts),
     click: (opts) => current().click(opts),
+    hover: (opts) => current().hover(opts),
+    selectOption: (opts) => current().selectOption(opts),
+    drag: (opts) => current().drag(opts),
     type: (opts) => current().type(opts),
     scroll: (opts) => current().scroll(opts),
     pressKey: (key) => current().pressKey(key),
+    nav: (opts) => current().nav(opts),
+    waitFor: (opts) => current().waitFor(opts),
     tabs: (opts) => current().tabs(opts),
     close: async () => { await Promise.all([chromiumEngine.close(), camofoxEngine.close()]); },
   };

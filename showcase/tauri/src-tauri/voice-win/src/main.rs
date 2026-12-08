@@ -175,11 +175,10 @@ const STALE_ENDS: f64 = 4.0;
 // Wake listening keeps this much sound while nobody talks, and starts what's said this far before the voice was heard.
 const WAKE_KEEP: f64 = 0.9;
 const WAKE_PREROLL: f64 = 0.6;
-// Something said is read once for the phrase: at its first pause, or this long after it started (the phrase has to
-// come first, so a longer read wouldn't find it anyway).
-const WAKE_PAUSE: f64 = 0.75;
-const WAKE_LONGEST: f64 = 3.0;
-const WAKE_COOLDOWN: f64 = 2.0;
+// Something said is read once for the phrase: at its first brief pause, or this long after it started.
+const WAKE_PAUSE: f64 = 0.45;
+const WAKE_LONGEST: f64 = 2.8;
+const WAKE_COOLDOWN: f64 = 1.2;
 
 /// The room's steady noise on the level scale, so background noise (a fan, a TV, a busy room) doesn't count as talking
 /// and keep a hands-free take open (#64). It starts at the take's first reading, falls almost at once to a quieter
@@ -197,9 +196,10 @@ impl NoiseFloor {
     // A voice is loud enough above the ambient floor without self-triggering cutoff during continuous speech.
     const ABOVE: f64 = 0.14;
     const VOICE: f64 = 0.2;
-    // Wake phrases spoken from arm's length on laptop mics often register 0.06–0.15 RMS.
-    const WAKE_ABOVE: f64 = 0.045;
-    const WAKE_VOICE: f64 = 0.06;
+    // SpeechMeter already crushes low-frequency laptop fan rumble (~180 Hz HPF + ZCR), so conversational
+    // relaxed "Nova" / "Hey Nova" wakes effortlessly without raising your voice!
+    const WAKE_ABOVE: f64 = 0.042;
+    const WAKE_VOICE: f64 = 0.055;
 
     fn step(&mut self, v: f64, now: f64, min_voice: f64, above: f64) -> bool {
         let Some(at) = self.at.replace(now) else {
@@ -277,6 +277,7 @@ struct Voice {
     utter_at: f64,
     utter_read: bool,
     wake_reading: bool,
+    wake_streak: u8,
     live_mode: bool,
     live_capturing: bool,
     live_source: Option<Source>,
@@ -331,6 +332,7 @@ impl Voice {
             utter_at: 0.0,
             utter_read: false,
             wake_reading: false,
+            wake_streak: 0,
             live_mode: false,
             live_capturing: false,
             live_source: None,
@@ -521,6 +523,7 @@ impl Voice {
     fn open_audio(&mut self) -> Result<(), MicError> {
         self.buf.lock().unwrap().clear();
         self.floor = NoiseFloor::default();
+        self.wake_streak = 0;
         let sink = Sink::new(self.buf.clone(), self.tx.clone());
         let started = match &self.test_audio {
             Some(p) => audio::play_file(p, sink).map_err(|e| MicError::new("failed", e)),
@@ -632,14 +635,21 @@ impl Voice {
         };
         if voiced {
             self.voice_at = now;
-            if self.phase == Phase::Wake && self.utter.is_none() {
+            self.wake_streak = self.wake_streak.saturating_add(1);
+            // Require 2 consecutive voiced frames for borderline signals (< 0.35) so brief desk taps or
+            // laptop fan spikes never trigger false wake-word reads, while clear speech starts immediately.
+            if self.phase == Phase::Wake && self.utter.is_none() && (v >= 0.35 || self.wake_streak >= 2) {
                 let len = self.buf.lock().unwrap().len();
                 self.utter = Some(len.saturating_sub((WAKE_PREROLL * RATE as f64) as usize));
                 self.utter_at = now;
                 self.utter_read = false;
             }
+        } else {
+            self.wake_streak = 0;
         }
-        if v > SPEECH_LEVEL && !matches!(self.phase, Phase::Idle | Phase::Wake) {
+        // Adaptive speech gate: steady laptop fan/room noise above SPEECH_LEVEL never sets `spoke = true`
+        // unless audio genuinely rises above the adaptive NoiseFloor!
+        if !matches!(self.phase, Phase::Idle | Phase::Wake) && (voiced || v > (self.floor.level + 0.08).max(SPEECH_LEVEL)) {
             self.spoke = true;
         }
         if !matches!(self.phase, Phase::Holding | Phase::HandsFree) || now - self.level_at < 0.05 {
@@ -827,6 +837,7 @@ impl Voice {
         self.utter = None;
         self.utter_read = false;
         self.wake_reading = false;
+        self.wake_streak = 0;
         self.voice_at = now;
         self.heard_at = now;
         match self.open_audio() {
@@ -859,6 +870,7 @@ impl Voice {
         self.take += 1; // a wake read still running is dropped
         self.utter = None;
         self.wake_reading = false;
+        self.wake_streak = 0;
         self.best.clear();
     }
 
@@ -1484,6 +1496,39 @@ mod tests {
         let mut sink = Sink::new_live(tx);
         sink.feed(&vec![0.5_f32; 400]); // Default test before start uses None resampler unless started; test via start(16_000, 1)
         let _ = rx.try_recv();
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn steady_laptop_fan_does_not_trigger_spoke_or_single_click_wake() {
+        let (mut v, jobs, wav) = voice();
+        // Hands-free take with steady laptop fan floor at 0.24: must NOT mark `spoke` or send fan noise to Parakeet!
+        v.toggle();
+        assert_eq!(v.phase, Phase::HandsFree);
+        v.floor = NoiseFloor { level: 0.24, at: Some(0.0) };
+        for i in 0..30 {
+            let fan = 0.23 + if i % 2 == 0 { 0.02 } else { -0.02 };
+            v.on_level(fan);
+        }
+        assert!(!v.spoke, "steady fan noise around NoiseFloor must never mark spoke=true");
+        v.toggle();
+        v.tail_until = Some(0.0);
+        v.tick();
+        assert!(jobs.try_recv().is_err(), "no Parakeet hallucination job sent on fan-only take");
+
+        // Wake mode: a single borderline click/spike (< 0.35) must NOT open an utterance, whereas 2 sustained frames do.
+        wake_cmd(&mut v, "wake", true);
+        v.wake_cooldown_until = 0.0;
+        v.tick();
+        assert_eq!(v.phase, Phase::Wake);
+        v.floor = NoiseFloor { level: 0.05, at: Some(0.0) };
+        v.on_level(0.18); // single transient click
+        assert!(v.utter.is_none(), "single transient spike < 0.35 must not trigger wake read");
+        v.on_level(0.05); // drops back to quiet
+        v.on_level(0.18); // another isolated click
+        assert!(v.utter.is_none(), "isolated clicks still ignored");
+        v.on_level(0.20); // 2nd consecutive voiced frame -> real speech!
+        assert!(v.utter.is_some(), "sustained human-level wake speech triggers utterance cleanly");
         let _ = std::fs::remove_file(wav);
     }
 }

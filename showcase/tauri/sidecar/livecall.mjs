@@ -34,13 +34,37 @@ export const WAKE_SETTLE_MS = 1000;
 // A hung-up call gets a memory pass only when he said at least this many characters in it.
 export const MIN_LEARN_CHARS = 20;
 
-// RMS of a base64 16 kHz s16le mono frame, as a fraction of full scale, and its length in ms.
-const frameLevel = (data) => {
+// Analyze a base64 16 kHz s16le mono frame: broadband RMS, ~180 Hz high-pass speech-band RMS (rejects laptop
+// fan rumble and AC hum), zero-crossing rate (distinguishes human voice from flat hum/hiss), and duration in ms.
+export function analyzePcmFrame(data, hpState = null) {
   const b = Buffer.from(data, 'base64'), n = b.length >> 1;
-  let sum = 0;
-  for (let i = 0; i < n; i++) { const v = b.readInt16LE(i * 2) / 32768; sum += v * v; }
-  return { rms: n ? Math.sqrt(sum / n) : 0, ms: n / 16 };
-};
+  if (!n) return { rms: 0, speechRms: 0, zcr: 0, ms: 0, bytes: b.length };
+  let sum = 0, hpSum = 0, zc = 0;
+  let prevX = hpState ? hpState.x : 0;
+  let prevY = hpState ? hpState.y : 0;
+  let prevSign = 0;
+  const alpha = 0.934; // ~180 Hz 1st-order high-pass at 16 kHz
+  for (let i = 0; i < n; i++) {
+    const x = b.readInt16LE(i * 2) / 32768;
+    sum += x * x;
+    const y = alpha * (prevY + x - prevX);
+    prevX = x;
+    prevY = y;
+    hpSum += y * y;
+    const sign = y >= 0 ? 1 : -1;
+    if (i > 0 && sign !== prevSign) zc++;
+    prevSign = sign;
+  }
+  if (hpState) { hpState.x = prevX; hpState.y = prevY; }
+  const rms = Math.sqrt(sum / n);
+  const speechRms = Math.sqrt(hpSum / n);
+  const zcr = n > 1 ? zc / (n - 1) : 0;
+  return { rms, speechRms, zcr, ms: n / 16, bytes: b.length };
+}
+const isHumanBand = (zcr) => zcr >= 0.015 && zcr <= 0.44;
+// Half-duplex barge-in: loud, sustained human-band speech lets Linux/Windows users interrupt Nova cleanly
+// while normal speaker echo remains suppressed.
+export const HALF_DUPLEX_BARGE = { minRms: 0.14, floorMult: 2.6, holdMs: 160 };
 
 /**
  * makeBrain(emit): a Live brain for one call (async: the key is looked up first). ask: the app's yes/no card.
@@ -59,6 +83,9 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   let speechId = null; // the reply audio playing now
   let playEnd = 0, wakeAfter = 0; // when her voice received so far ends playing; no wake opens a call before wakeAfter
   let cutId = null, loudMs = 0; // cutId: the reply he cut in on (its late audio is dropped); loudMs: how long he's been loud
+  let hpState = { x: 0, y: 0 };
+  let ambientRms = 0, ambientMs = 0, speechHangMs = 0; // adaptive laptop fan / room noise floor + speech hangover
+  let bargeMs = 0, bargeBuf = []; // half-duplex barge-in confirmation + pre-roll buffer so first syllable isn't clipped
   // draw in the call: its lines are said by her after the tool answers, so its overlay segments are held here (by
   // tool call id) and released when her voice after that answer starts. answered: the answer went out.
   const held = new Map(); // id → { segs: [ui message], answered, timer }
@@ -101,6 +128,8 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     endTurn();
     speechId = null;
     playEnd = 0;
+    bargeMs = 0; bargeBuf = []; loudMs = 0;
+    hpState = { x: 0, y: 0 }; ambientRms = 0; ambientMs = 0; speechHangMs = 0;
     ui({ kind: 'live', state: 'closed' });
   };
 
@@ -137,6 +166,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         ui({ kind: 'speech', stop: true });
         speechId = null;
         playEnd = 0;
+        bargeMs = 0; bargeBuf = [];
         endTurn();
         return;
       case 'caption':
@@ -238,6 +268,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       opening = false;
       brain = b;
       stats = newStats();
+      hpState = { x: 0, y: 0 }; ambientRms = 0; ambientMs = 0; speechHangMs = 0; bargeMs = 0; bargeBuf = []; loudMs = 0;
       messages = []; words = { user: { text: '', kept: 0 }, nova: { text: '', kept: 0 } };
       log('live_start', {});
       await b.start();
@@ -247,15 +278,64 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     fail,
     pcm(data) {
       if (!brain) return;
-      // No echo cancellation (Linux and Windows helpers): her own voice leaks from the speakers into the mic, Gemini
-      // hears it as the user, "interrupts" itself and answers itself over and over. So while her voice plays (and a
-      // moment after) the mic is not sent; the talk key still hangs up.
-      if (halfDuplex && (speechId || now() < playEnd + ECHO_TAIL_MS)) { loudMs = 0; return; }
-      brain.pushAudio(data);
-      const { rms, ms } = frameLevel(data);
+      const { rms, speechRms, zcr, ms, bytes } = analyzePcmFrame(data, hpState);
+      const humanBand = isHumanBand(zcr);
+      // Half-duplex echo guard (Linux & Windows helpers lack OS acoustic echo cancellation):
+      // Normal speaker bleed is suppressed, BUT deliberate loud human speech sustained >= 160 ms cleanly
+      // barges in so the user can always interrupt or correct Nova mid-sentence!
+      if (halfDuplex && (speechId || now() < playEnd + ECHO_TAIL_MS)) {
+        loudMs = 0;
+        const bargeMin = Math.max(HALF_DUPLEX_BARGE.minRms, ambientRms * HALF_DUPLEX_BARGE.floorMult);
+        if (humanBand && speechRms >= bargeMin && ms >= 5) {
+          bargeMs += ms;
+          bargeBuf.push(data);
+          if (bargeBuf.length > 12) bargeBuf.shift();
+          if (bargeMs >= HALF_DUPLEX_BARGE.holdMs) {
+            cutId = speechId;
+            speechId = null;
+            playEnd = 0;
+            bargeMs = 0;
+            speechHangMs = 360;
+            ui({ kind: 'speech', stop: true });
+            const frames = bargeBuf.splice(0);
+            for (const f of frames) brain.pushAudio(f);
+            stats.ms += ms; stats.sq += rms * rms * ms; stats.peak = Math.max(stats.peak, rms);
+            return;
+          }
+        } else {
+          bargeMs = Math.max(0, bargeMs - ms * 1.5);
+          if (bargeMs === 0 && bargeBuf.length) bargeBuf = [];
+        }
+        return;
+      }
+      bargeMs = 0;
+      if (bargeBuf.length) bargeBuf = [];
+
+      // Adaptive background-noise & laptop-fan gate: once >= 240 ms of steady ambient room/fan noise has
+      // been observed, replace low-level steady non-speech frames with digital silence so Gemini Live VAD
+      // never mistakes laptop fan hum or room hiss for a spoken command. Single/short frames pass verbatim.
+      let outData = data;
+      const gateThreshold = Math.max(0.014, ambientRms * 1.65);
+      const isActiveSpeech = humanBand && speechRms >= gateThreshold;
+      if (isActiveSpeech) {
+        speechHangMs = 320;
+      } else {
+        speechHangMs = Math.max(0, speechHangMs - ms);
+        if (ms >= 8 && rms > 0.0005) {
+          const alpha = ambientMs < 120 ? 0.35 : (speechRms < ambientRms ? 0.25 : 0.04);
+          ambientRms = ambientMs === 0 ? speechRms : ambientRms + (speechRms - ambientRms) * alpha;
+          ambientMs = Math.min(2000, ambientMs + ms);
+        }
+        // Only gate sustained non-silent fan/background hum once ambient floor has settled (>= 240 ms).
+        if (ambientMs >= 240 && speechHangMs === 0 && rms > 0.001 && bytes > 0 && (!humanBand || speechRms < gateThreshold)) {
+          outData = Buffer.alloc(bytes).toString('base64');
+        }
+      }
+
+      brain.pushAudio(outData);
       stats.ms += ms; stats.sq += rms * rms * ms; stats.peak = Math.max(stats.peak, rms);
       if (!speechId) { loudMs = 0; return; }
-      loudMs = rms >= cutIn.rms ? loudMs + ms : 0;
+      loudMs = (rms >= cutIn.rms && (humanBand || speechRms >= cutIn.rms || rms >= cutIn.rms * 1.5)) ? loudMs + ms : 0;
       if (loudMs < cutIn.holdMs) return;
       // He's talking over her: stop her now; Gemini's `interrupted` follows and ends the turn.
       loudMs = 0; cutId = speechId; speechId = null; playEnd = 0;

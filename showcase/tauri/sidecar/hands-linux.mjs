@@ -1503,7 +1503,7 @@ def main():
             if dirty[0] or include_popups:
                 refresh_ui(include_popups=include_popups)
 
-        def click_control(c, node):
+        def click_control(c, node, button=1, count=1):
             b = c["bounds"]
             if c.get("offscreen") and scroll_node_into_view(node):
                 nb = atspi_bounds(node, get_atspi())
@@ -1511,25 +1511,46 @@ def main():
                     b = nb
             emit_step(b, borrowed)
             cx, cy = b[0] + b[2] / 2.0, b[1] + b[3] / 2.0
-            # Real pointer clicks (RemoteDesktop portal on Wayland / scaled XTest on X11) trigger JS/SPA handlers reliably.
+            role = fold(c.get("role"))
+            # Try semantic AT-SPI click first for native buttons/menuitems/tabs/checkboxes (zero OS cursor movement!).
+            # Use pointer-preserving physical click for web/canvas/double/right clicks or if AT-SPI declines.
+            native_semantic = button == 1 and count == 1 and role in ("button", "push button", "menu item", "menuitem", "tab", "page tab", "check box", "checkbox", "radio button", "toggle button", "switch")
+            if native_semantic and not match_app(w, "browser") and atspi_do_click(node):
+                return
             has_portal = bool(os.environ.get("WAYLAND_DISPLAY") and os.environ.get("NOVA_PORTAL_SOCK") and os.path.exists(os.environ.get("NOVA_PORTAL_SOCK") or ""))
             if not os.environ.get("WAYLAND_DISPLAY") or has_portal or ydotool_ready():
-                if not physical_click(cx, cy):
+                if not physical_click(cx, cy, button=button, count=count):
                     atspi_do_click(node)
             else:
                 if not atspi_do_click(node):
-                    physical_click(cx, cy)
+                    physical_click(cx, cy, button=button, count=count)
 
         def pick_by_text(q, near=None, roles=None):
             qf = fold(q)
+            if not qf:
+                return None
             cands = []
             for c in controls:
                 if roles and c.get("role") not in roles:
                     continue
+                b = c.get("bounds")
+                if b and (b[2] < 2 or b[3] < 2):
+                    continue
                 lbl = fold(c.get("label"))
                 val = fold(c.get("value"))
-                if qf == lbl or qf in lbl or (val and qf == val):
-                    cands.append((0 if qf == lbl else 1, 0 if not c.get("offscreen") else 1, c))
+                if qf == lbl:
+                    rank = 0
+                elif lbl.startswith(qf):
+                    rank = 1
+                elif re.search(r"(?:^|\b)" + re.escape(qf) + r"(?:\b|$)", lbl):
+                    rank = 2
+                elif qf in lbl:
+                    rank = 3
+                elif val and (qf == val or qf in val):
+                    rank = 4
+                else:
+                    continue
+                cands.append((rank, 0 if not c.get("offscreen") else 1, len(lbl), c))
             if not cands:
                 return None
             if near:
@@ -1537,10 +1558,10 @@ def main():
                 anchors = [c for c in controls if nf in fold(c.get("label")) or nf in fold(c.get("value"))]
                 if anchors and anchors[0].get("bounds"):
                     ax, ay = anchors[0]["bounds"][0], anchors[0]["bounds"][1]
-                    cands.sort(key=lambda pair: (pair[0], abs((pair[2]["bounds"][1] - ay)) + abs((pair[2]["bounds"][0] - ax)) * 0.4))
-                    return cands[0][2]
-            cands.sort(key=lambda pair: (pair[0], pair[1]))
-            return cands[0][2]
+                    cands.sort(key=lambda t: (t[0], abs((t[3]["bounds"][1] - ay)) + abs((t[3]["bounds"][0] - ax)) * 0.4))
+                    return cands[0][3]
+            cands.sort(key=lambda t: (t[0], t[1], t[2]))
+            return cands[0][3]
 
         for idx, step in enumerate(steps_list):
             op = step.get("do")

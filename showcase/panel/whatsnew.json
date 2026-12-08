@@ -1,6 +1,16 @@
 {
   "updates": [
     {
+      "version": "0.8.0",
+      "date": "2026-12-08",
+      "items": [
+        { "kind": "improved", "title": "Precision Nova Browser theme", "text": "Obsidian-teal theme, Set-of-Marks badges, iframes, Shadow DOM, hover, select and drag." },
+        { "kind": "improved", "title": "Pixel-exact Virtual Desktop", "text": "1:1 pixel ruler, window bounds, Bezier drag, scroll, key hold and AT-SPI Linux clicks." },
+        { "kind": "fixed", "title": "Real interrupts and corrections", "text": "Half-duplex Live barge-in, instant corrections and Ask while busy without rogue tasks." },
+        { "kind": "fixed", "title": "Relaxed wake and noise filter", "text": "Say Nova naturally without stressing Hey-Nova, plus fan hum and speaker echo gating." }
+      ]
+    },
+    {
       "version": "0.7.0",
       "date": "2026-12-08",
       "items": [
@@ -505,13 +515,6 @@
       "date": "2026-11-08",
       "items": [
         { "kind": "fixed", "title": "Drawings clear on new pages", "text": "Drawings stuck around when a page was slow to read. They clear properly now." }
-      ]
-    },
-    {
-      "version": "0.1.23",
-      "date": "2026-11-08",
-      "items": [
-        { "kind": "fixed", "title": "Drawings follow the screen", "text": "When the page changes under a drawing, Roamies wipes it, in any app." }
       ]
     }
   ]

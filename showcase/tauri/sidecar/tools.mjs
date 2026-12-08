@@ -25,8 +25,8 @@ export const SLOW_TOOLS = new Set([
   'web_search', 'web_fetch', 'see_photo', 'show_media', 'take_screenshot', 'read_window', 'act_in_app',
   'run_command', 'search_files', 'find_files', 'list_windows', 'draw', 'write_file', 'edit_file',
   'use_connection', 'connection_tools', 'add_connection', 'login_connection', 'install_skill',
-  'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_scroll', 'browser_key', 'browser_tabs', 'browser_handoff',
-  'desktop_open', 'desktop_run', 'desktop_screenshot', 'desktop_click', 'desktop_type',
+  'browser_open', 'browser_snapshot', 'browser_click', 'browser_hover', 'browser_select', 'browser_drag', 'browser_type', 'browser_scroll', 'browser_key', 'browser_nav', 'browser_wait', 'browser_tabs', 'browser_handoff',
+  'desktop_open', 'desktop_run', 'desktop_screenshot', 'desktop_click', 'desktop_type', 'desktop_act',
 ]);
 
 const HOME = os.homedir();
@@ -1225,13 +1225,85 @@ A drawing stays until the user clears it or the window changes; your next drawin
     },
     {
       name: 'browser_scroll',
-      description: 'Scroll the page in Nova\'s dedicated browser window and return a fresh screenshot and interactive elements.',
+      description: 'Scroll the page (or a specific scrollable sidebar/modal container by ref, selector, or x,y) in Nova\'s dedicated browser window and return a fresh screenshot and interactive elements.',
       parameters: z.object({
         direction: z.enum(['down', 'up', 'left', 'right']).optional(),
         amount: z.number().int().min(80).max(2400).optional(),
+        ref: z.string().optional(),
+        selector: z.string().optional(),
+        x: z.number().optional(),
+        y: z.number().optional(),
       }),
       executionMode: 'sequential',
-      execute: async ({ direction = 'down', amount = 520 }) => browserReply(await browser.scroll({ direction, amount })),
+      execute: async ({ direction = 'down', amount = 520, ref, selector, x, y }) => browserReply(await browser.scroll({ direction, amount, ref, selector, x, y })),
+    },
+    {
+      name: 'browser_hover',
+      description: 'Smoothly hover Nova\'s virtual cursor over an element (ref, text, selector, or x,y) to reveal dropdown menus, tooltips, or hover actions and return a fresh screenshot.',
+      parameters: z.object({
+        ref: z.string().optional(),
+        text: z.string().optional(),
+        selector: z.string().optional(),
+        x: z.number().optional(),
+        y: z.number().optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async (opts) => browserReply(await browser.hover(opts)),
+    },
+    {
+      name: 'browser_select',
+      description: 'Select an option in a <select> dropdown in Nova Browser by visible option text, value, or 0-based index (dispatches input/change events reliably) and return a fresh screenshot.',
+      parameters: z.object({
+        ref: z.string().optional(),
+        label: z.string().optional(),
+        selector: z.string().optional(),
+        option: z.string().optional(),
+        value: z.string().optional(),
+        index: z.number().int().min(0).optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async (opts) => {
+        const snap = await browser.selectOption(opts);
+        return browserReply(snap, `Selected "${snap.selected?.text || opts.option || opts.value}".`);
+      },
+    },
+    {
+      name: 'browser_drag',
+      description: 'Smoothly drag from one element or coordinate to another in Nova Browser (for sliders, Kanban boards, canvas games, or reordering) and return a fresh screenshot.',
+      parameters: z.object({
+        from_ref: z.string().optional(),
+        from_x: z.number().optional(),
+        from_y: z.number().optional(),
+        to_ref: z.string().optional(),
+        to_x: z.number().optional(),
+        to_y: z.number().optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ from_ref: fromRef, from_x: fromX, from_y: fromY, to_ref: toRef, to_x: toX, to_y: toY }) =>
+        browserReply(await browser.drag({ fromRef, fromX, fromY, toRef, toX, toY })),
+    },
+    {
+      name: 'browser_nav',
+      description: 'Navigate browser history ("back", "forward") or "reload" the active tab in Nova Browser and return a fresh settled screenshot.',
+      parameters: z.object({ action: z.enum(['back', 'forward', 'reload']) }),
+      executionMode: 'sequential',
+      execute: async ({ action }) => browserReply(await browser.nav({ action })),
+    },
+    {
+      name: 'browser_wait',
+      description: 'Wait for dynamic SPA content in Nova Browser until text appears, a CSS selector becomes visible, the URL contains a substring, or a short delay (ms) elapses; returns a fresh screenshot.',
+      parameters: z.object({
+        text: z.string().optional(),
+        selector: z.string().optional(),
+        url_contains: z.string().optional(),
+        timeout_ms: z.number().int().min(300).max(20000).optional(),
+        ms: z.number().int().min(50).max(15000).optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ text, selector, url_contains: urlContains, timeout_ms: timeoutMs, ms }) => {
+        const snap = await browser.waitFor({ text, selector, urlContains, timeoutMs, ms });
+        return browserReply(snap, snap.waited === false ? 'Condition timed out; current page:' : '');
+      },
     },
     {
       name: 'browser_key',
@@ -1362,17 +1434,62 @@ A drawing stays until the user clears it or the window changes; your next drawin
     },
     {
       name: 'desktop_click',
-      description: 'Smoothly move Nova\'s isolated virtual pointer and click (x, y) inside Nova\'s Virtual Desktop (never drags or touches the user\'s real OS cursor) and return an updated screenshot.',
-      parameters: z.object({ x: z.number(), y: z.number(), button: z.enum(['left', 'right', 'middle']).optional(), double: z.boolean().optional() }),
+      description: 'Smoothly move Nova\'s isolated virtual pointer and click (x, y) inside Nova\'s Virtual Desktop (1:1 exact pixels, never touches the user\'s real OS cursor) and return an updated screenshot.',
+      parameters: z.object({
+        x: z.number(),
+        y: z.number(),
+        button: z.enum(['left', 'right', 'middle']).optional(),
+        double: z.boolean().optional(),
+        triple: z.boolean().optional(),
+      }),
       executionMode: 'sequential',
-      execute: async ({ x, y, button = 'left', double = false }) => browserReply(await desktop.click({ x, y, button, double })),
+      execute: async ({ x, y, button = 'left', double = false, triple = false }) => browserReply(await desktop.click({ x, y, button, double, triple })),
     },
     {
       name: 'desktop_type',
-      description: 'Type text or send a key combo (e.g. "Return", "Space", "Left", "Right", "Up", "Down", "Escape", "ctrl+r") inside Nova\'s isolated Virtual Desktop and return an updated screenshot.',
-      parameters: z.object({ text: z.string().optional(), key: z.string().optional(), press_enter: z.boolean().optional() }),
+      description: 'Type text or send a key combo (e.g. "Return", "Space", "Left", "Right", "Up", "Down", "Escape", "ctrl+r") inside Nova\'s isolated Virtual Desktop (supports hold_ms for holding game controls!) and return an updated screenshot.',
+      parameters: z.object({
+        text: z.string().optional(),
+        key: z.string().optional(),
+        hold_ms: z.number().int().min(25).max(3000).optional(),
+        press_enter: z.boolean().optional(),
+      }),
       executionMode: 'sequential',
-      execute: async ({ text, key, press_enter: pressEnter = false }) => browserReply(await desktop.type({ text, key, pressEnter })),
+      execute: async ({ text, key, hold_ms: holdMs, press_enter: pressEnter = false }) => browserReply(await desktop.type({ text, key, holdMs, pressEnter })),
+    },
+    {
+      name: 'desktop_act',
+      description: 'Perform high-precision virtual desktop pointer/input actions inside Nova\'s isolated Virtual Desktop: move (hover), drag (from_x, from_y -> to_x, to_y), scroll (direction, amount at x,y), or a fast multi-step batch (steps: [{do, ...}]) in one call. Never moves the user\'s real OS mouse.',
+      parameters: z.object({
+        action: z.enum(['move', 'drag', 'scroll', 'batch']),
+        x: z.number().optional(),
+        y: z.number().optional(),
+        from_x: z.number().optional(),
+        from_y: z.number().optional(),
+        to_x: z.number().optional(),
+        to_y: z.number().optional(),
+        direction: z.enum(['up', 'down', 'left', 'right']).optional(),
+        amount: z.number().int().min(1).max(25).optional(),
+        steps: z.array(z.object({
+          do: z.enum(['click', 'move', 'drag', 'scroll', 'type', 'key', 'wait']),
+          x: z.number().optional(), y: z.number().optional(),
+          from_x: z.number().optional(), from_y: z.number().optional(),
+          to_x: z.number().optional(), to_y: z.number().optional(),
+          button: z.enum(['left', 'right', 'middle']).optional(),
+          double: z.boolean().optional(), triple: z.boolean().optional(),
+          direction: z.enum(['up', 'down', 'left', 'right']).optional(),
+          amount: z.number().int().optional(),
+          text: z.string().optional(), key: z.string().optional(),
+          hold_ms: z.number().int().optional(), ms: z.number().int().optional(),
+        })).max(25).optional(),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ action, x, y, from_x: fromX, from_y: fromY, to_x: toX, to_y: toY, direction, amount, steps }) => {
+        if (action === 'move') return browserReply(await desktop.move({ x, y }));
+        if (action === 'drag') return browserReply(await desktop.drag({ fromX, fromY, toX, toY }));
+        if (action === 'scroll') return browserReply(await desktop.scroll({ x, y, direction, amount }));
+        return browserReply(await desktop.batch(steps ?? []));
+      },
     },
     {
       name: 'desktop_close',

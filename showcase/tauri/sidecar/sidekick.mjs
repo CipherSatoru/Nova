@@ -34,6 +34,7 @@ import { briefNote } from './brief.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
+import { isCorrection, isRogueVoiceTranscript, isStopCommand, shouldPromoteInterruptedJob } from './voicefilter.mjs';
 import { ASSISTANT_NAME } from './brand.mjs';
 import { createHermesAgent, hermesInfo, hermesRunnable, HERMES_PROVIDER, HERMES_MODEL, HERMES_LABEL } from './hermes.mjs';
 import { createHermesBridge } from './hermes-bridge.mjs';
@@ -1002,6 +1003,11 @@ function anim(name, args = {}) {
     case 'browser_open': return { tool: 'web', variant: 'fetch', label: 'opening in Nova Browser', detail: args.url ? host(args.url) : 'browser' };
     case 'browser_snapshot': return { tool: 'look', variant: 'window', label: 'viewing', detail: 'Nova Browser' };
     case 'browser_click': return { tool: 'write', variant: 'edit', label: 'clicking in Nova Browser', detail: String(args.text ?? (args.ref != null ? `#${args.ref}` : 'page')).slice(0, 24) };
+    case 'browser_hover': return { tool: 'look', variant: 'window', label: 'hovering in Nova Browser', detail: String(args.text ?? (args.ref != null ? `#${args.ref}` : 'element')).slice(0, 24) };
+    case 'browser_select': return { tool: 'write', variant: 'edit', label: 'selecting in Nova Browser', detail: String(args.option ?? args.value ?? 'option').slice(0, 24) };
+    case 'browser_drag': return { tool: 'write', variant: 'edit', label: 'dragging in Nova Browser', detail: 'element' };
+    case 'browser_nav': return { tool: 'web', variant: 'fetch', label: 'navigating', detail: String(args.action ?? 'page') };
+    case 'browser_wait': return { tool: 'look', variant: 'window', label: 'waiting on', detail: String(args.text ?? args.selector ?? 'Nova Browser').slice(0, 24) };
     case 'browser_type': return { tool: 'write', variant: 'edit', label: 'typing in Nova Browser', detail: String(args.label ?? 'field').slice(0, 24) };
     case 'browser_scroll': return { tool: 'read', variant: 'search', label: 'scrolling', detail: 'Nova Browser' };
     case 'browser_key': return { tool: 'write', variant: 'edit', label: 'pressing', detail: String(args.key ?? '').slice(0, 18) };
@@ -1013,6 +1019,7 @@ function anim(name, args = {}) {
     case 'desktop_screenshot': return { tool: 'look', variant: 'screen', label: 'inspecting', detail: 'Nova Desktop' };
     case 'desktop_click': return { tool: 'write', variant: 'edit', label: 'clicking in Nova Desktop', detail: `${args.x ?? ''},${args.y ?? ''}` };
     case 'desktop_type': return { tool: 'write', variant: 'edit', label: 'typing in Nova Desktop', detail: String(args.key || args.text || '').slice(0, 22) };
+    case 'desktop_act': return { tool: 'write', variant: 'edit', label: 'acting in Nova Desktop', detail: String(args.action ?? 'steps') };
     case 'desktop_close': return { tool: 'run', variant: 'ok', label: 'closing', detail: 'Nova Desktop' };
     case 'show_media': return { tool: 'look', variant: 'window', label: 'showing', detail: String(args.title || args.query || (args.video_url ? 'video' : 'media')).slice(0, 24) };
     case 'login_connection': return { tool: 'web', variant: 'fetch', label: 'signing in to', detail: String(args.name ?? 'connection').slice(0, 24) };
@@ -1085,8 +1092,8 @@ When you write as ${userName} (an email, a message, a post, a form answer), soun
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, or who someone is) or fill in dummy data where theirs belongs. Use what they told you, what you remember and what's on screen; if something only they know is still missing, do the part that doesn't need it, then ask one short, bundled question for the rest. On a small ambiguity, take the likeliest reading and go.
 Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word: write it, show it, then wait.
 You can really help: you are a deeply capable, self-aware, autonomous engineering, research, and desktop assistant. Follow Think -> Plan -> See -> Act -> Verify on every non-trivial task so your output is top quality and never sloppy!
-- Visual web & browser tasks: ALWAYS use your own dedicated visible browser (browser_open, browser_snapshot, browser_click, browser_type, browser_scroll, browser_key, browser_tabs, browser_handoff). It keeps logins/cookies persistently across sessions (never forgets them unless you explicitly call browser_tabs action "clear_data"), never hijacks ${userName}'s personal browser or OS mouse, captures live screenshots + console errors + interactive refs [1], [2]..., and lets ${userName} help anytime (call browser_handoff for logins/2FA/CAPTCHAs).
-- Visual verification for games, websites & GUIs: whenever you build or modify a website, UI, or HTML5/Canvas game, serve it locally and inspect it visually in Nova Browser (browser_open) to verify layout, visuals, gameplay, and ZERO console errors before calling it done! On Linux, whenever you build or test a native desktop GUI or Pygame/SDL/Godot game, launch and visually play-test it inside your own isolated visible Nova Virtual Desktop (desktop_open, desktop_run, desktop_screenshot, desktop_click, desktop_type) with zero OS cursor conflict.
+- Visual web & browser tasks: ALWAYS use your own dedicated visible Nova Browser (browser_open, browser_snapshot, browser_click, browser_hover, browser_select, browser_drag, browser_type, browser_scroll, browser_key, browser_nav, browser_wait, browser_tabs, browser_handoff). Every snapshot stamps Set-of-Marks numbered badges [1], [2]... directly onto the screenshot AND indexes iframes & Shadow DOM so clicks land with pinpoint accuracy. It keeps logins/cookies persistently across sessions (never forgets them unless you explicitly call browser_tabs action "clear_data"), never hijacks ${userName}'s personal browser or OS mouse, captures live screenshots + console errors, and lets ${userName} help anytime (call browser_handoff for logins/2FA/CAPTCHAs).
+- Visual verification for games, websites & GUIs: whenever you build or modify a website, UI, or HTML5/Canvas game, serve it locally and inspect it visually in Nova Browser (browser_open) to verify layout, visuals, gameplay, and ZERO console errors before calling it done! On Linux, whenever you build or test a native desktop GUI or Pygame/SDL/Godot game, launch and visually play-test it inside your own isolated visible Nova Virtual Desktop (desktop_open, desktop_run, desktop_screenshot, desktop_click, desktop_type with hold_ms, desktop_act for drag/scroll/batch) with 1:1 pixel ruler coordinates and zero OS cursor conflict.
 - Instant inline images & videos: when ${userName} asks "show me a monkey", "show me a photo of X", or "play this video", call show_media to pop up a crisp full-color image or playable video right on screen without opening a browser!
 - Coding, research, files & system: search the web (web_search) and read pages (web_fetch, with offset to read on), explore codebases first (find_files, search_files, read_file), make surgical edits (edit_file), create files (write_file), run builds/tests (run_command with cwd and timeout_sec)${HANDS_OK ? ', and work desktop apps when needed (read_window, act_in_app)' : ''}. Never claim you can't code when tools are available. Whether editing/commands are allowed right now is in <live-state>.
 - Subordinate Hermes worker: if Hermes CLI is installed on this computer, YOU are the boss and Hermes is your subordinate worker (delegate_hermes). You can order Hermes to handle grunt CLI chores, scripts, or scraping, then inspect and fix its work before reporting back.
@@ -1311,18 +1318,21 @@ function makeAgent(cc) {
 let credsBaseUrl;
 
 // One foreground run at a time: a new request waits for (or interrupts) the current one.
-// If the user interrupts a real multi-step job with a NEW request (not "stop"/"cancel"), we smoothly hand the
-// interrupted job off to a background agent so it keeps finishing while Nova answers the new request immediately!
+// If the user interrupts a real multi-step job with a separate new request (NOT a stop or correction),
+// we smoothly hand the interrupted job off to a background agent so it keeps finishing while Nova answers immediately.
+// Corrections ("No, I meant...", "Wait, actually...") ALWAYS abort cleanly so a misheard job never keeps running!
 let queued = 0;
 let activeJob = null;
-const STOP_WORDS_RE = /^\s*(?:stop|cancel|never\s*mind|abort|forget it|halt|quit|shut up)\b/i;
+let lastSpokenText = '', lastSpokenAt = 0;
+function recordSpoken(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return;
+  lastSpokenText = `${lastSpokenText} ${s}`.trim().slice(-420);
+  lastSpokenAt = Date.now();
+}
 function maybePromoteToBackground(newText) {
   const j = activeJob;
-  if (!j || j.promoted || j.isSystem || !j.text) return null;
-  if (STOP_WORDS_RE.test(String(newText ?? ''))) return null;
-  // Only promote when the foreground job was doing real work (tools used or running >2.5s), not trivial chitchat.
-  const elapsed = Date.now() - j.startedAt;
-  if (j.tools === 0 && elapsed < 2500) return null;
+  if (!shouldPromoteInterruptedJob(newText, j)) return null;
   const sendAgent = agents.tools.find((t) => t.name === 'send_agent');
   if (!sendAgent) return null;
   j.promoted = true;
@@ -1338,10 +1348,29 @@ function maybePromoteToBackground(newText) {
 }
 function enqueue(text, { interrupt = false, image = null, note = '', byVoice = false, listenAfter = false, news = null } = {}) {
   if (interrupt && busy) {
-    const promoted = maybePromoteToBackground(text);
-    interruptQuietly(promoted ? 'moved to background' : 'new request');
-    if (promoted) {
-      text = `${text}\n(Note: your previous task "${promoted}" was smoothly moved to a background agent so it keeps finishing while you handle this request right now. Mention briefly only if helpful; focus immediately on answering this new request.)`;
+    const clean = String(text ?? '').trim();
+    if (isStopCommand(clean) && clean.split(/\s+/).length <= 3) {
+      interruptQuietly('user stop');
+      speech.stop();
+      holdWake(false);
+      say('Okay, stopping.', 'happy');
+      return running;
+    }
+    if (isCorrection(clean)) {
+      const prev = activeJob?.text ? String(activeJob.text).replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+      interruptQuietly('correction');
+      speech.stop();
+      holdWake(false);
+      if (prev) {
+        text = `${text}\n(Note: ${userName} interrupted your previous turn "${prev}" to correct a misheard word or change direction. Discard the previous task completely and follow this correction immediately.)`;
+      }
+    } else {
+      const promoted = maybePromoteToBackground(text);
+      interruptQuietly(promoted ? 'moved to background' : 'new request');
+      speech.stop();
+      if (promoted) {
+        text = `${text}\n(Note: your previous task "${promoted}" was smoothly moved to a background agent so it keeps finishing while you handle this request right now. Mention briefly only if helpful; focus immediately on answering this new request.)`;
+      }
     }
   }
   queued++;
@@ -1435,7 +1464,7 @@ async function onListCard(part, m) {
   logLine('list_card', { part, op });
 }
 // Every way a request is cancelled is logged with what did it, so a reply that never came can be traced.
-function interruptQuietly(by) { if (busy) { quiet = true; logLine('stopped', { by }); controller?.abort(); } }
+function interruptQuietly(by) { if (busy) { quiet = true; logLine('stopped', { by }); controller?.abort(); } holdWake(false); }
 
 // The live block is per-call state, not conversation: never save it.
 const withoutLive = (msgs) => msgs.map((m) => {
@@ -1787,7 +1816,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   busy = true; quiet = false; autoTurn = null;
   activeJob = { text: turnWords, startedAt: Date.now(), tools: 0, isSystem: !turnWords || !!news || !!intro, promoted: false };
   saidPending = true; clearTimeout(saidCap); stir();
-  holdWake(true);
+  // Only pause wake-word while spoken TTS is actually enabled; in text-only mode hands-free "Hey Nova, stop/wait" always works.
+  if (VOICE_ON()) holdWake(true);
   if (!intro && !text.startsWith('(')) activity.asked(text);
   menu();
   controller = new AbortController();
@@ -1802,7 +1832,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let voice = VOICE_ON() ? speech.start() : (speech.stop(), null);
   turnVoice = voice;
   if (voice && intro) guideVoices.add(voice.id);
-  let spoken = voice && new SpeechText((t) => voice?.say(t), speech.localOpts?.());
+  const sayVoiceChunk = (t) => { recordSpoken(t); holdWake(true); voice?.say(t); };
+  let spoken = voice && new SpeechText(sayVoiceChunk, speech.localOpts?.());
   let preToolSpeech = false; // true if a beat or pre-tool narration went to voice before a tool ran
   const supersedeStaleVoice = () => {
     if (!voice || !preToolSpeech) return;
@@ -1812,7 +1843,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     voice = VOICE_ON() ? speech.start() : null;
     turnVoice = voice;
     if (voice && intro) guideVoices.add(voice.id);
-    spoken = voice && new SpeechText((t) => voice?.say(t), speech.localOpts?.());
+    spoken = voice && new SpeechText(sayVoiceChunk, speech.localOpts?.());
   };
   let stalled = false, watch = null, learnAfter = false;
   try {
@@ -1923,9 +1954,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         releaseBeat(true);
         // Drop any buffered pre-tool clause so TTS never speaks stale narration after the tool finishes.
         if (spoken) { if (spoken.chunks > 0) preToolSpeech = true; spoken.buf = ''; }
+        // While tools execute silently (no speech playing), release wake-hold so "Hey Nova, stop / wait..." works!
+        if (!preToolSpeech) holdWake(false);
         // Delay beat by 1.3s: fast tools finish before it fires, eliminating lagging "On it..." speech!
         if (SLOW_TOOLS.has(e.name) && !preToolSpeech) {
-          toolBeat = setTimeout(() => { if (busy && turnVoice === voice && voice?.beat()) preToolSpeech = true; }, 1300);
+          toolBeat = setTimeout(() => { if (busy && turnVoice === voice && voice?.beat()) { holdWake(true); preToolSpeech = true; } }, 1300);
         }
         use.tools++;
         if (activeJob) activeJob.tools = use.tools;
@@ -2001,6 +2034,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   } finally {
     watch?.stop();
     busy = false; activeJob = null; turnVoice = null; turnImage = null;
+    if (!VOICE_ON() || !lastReply.trim() || controller.signal.aborted) holdWake(false);
     stir(); saidCap = setTimeout(() => { saidPending = false; stir(); }, 90_000);
     // A tool cut off by Stop never reports back: end its tag too, or the Sidekick kept showing it ("looking at
     // CapCut") on every later request, with their own tags queued behind it.
@@ -2207,7 +2241,7 @@ function speakLine(text, mood = 'happy') {
   say(text, mood);
   const v = config.replies === 'voice' ? speech.start() : null;
   if (v && onboarding) guideVoices.add(v.id); // heard in the setup guide, where it was switched on
-  if (v) { v.say(text); v.end(); }
+  if (v) { recordSpoken(text); holdWake(true); v.say(text); v.end(); }
 }
 
 // Fish Audio or Gemini. One without a key yet speaks once it has one (the panel and the guide ask for it).
@@ -2751,7 +2785,7 @@ function menu() {
     { sep: true },
     { id: 'panel', label: 'Open Panel…' },
     { id: 'show', label: `Show ${lookName()}`, ...(HOTKEYS_OK ? { accel: keys().summon } : {}) },
-    { id: 'ask', label: `Ask ${lookName()}…`, enabled: !busy },
+    { id: 'ask', label: `Ask ${lookName()}…`, enabled: true },
     ...(SNAP_OK ? [{ id: 'snap', label: 'Ask About an Area…', accel: keys().snap }] : []),
     { id: 'stop', label: 'Stop', enabled: busy },
     { id: 'diagnostics', label: 'Save Diagnostics…', enabled: !diagnosing },
@@ -2947,8 +2981,9 @@ function onVoice(m) {
   else if (m.type === 'voice_state' && m.state === 'processing') frontSoon = { at: Date.now(), p: whereNow() };
   else if (m.type === 'voice' && m.text?.trim()) {
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
-    if (typeof m.ms === 'number') logLine('voice_final', { ms: m.ms, via: String(m.via ?? ''), chars: m.text.trim().length });
-    onSpoken(m.text.trim(), m.area);
+    const via = String(m.via ?? '');
+    if (typeof m.ms === 'number') logLine('voice_final', { ms: m.ms, via, chars: m.text.trim().length });
+    onSpoken(m.text.trim(), m.area, via);
   }
   else if (m.type === 'voice_state' && m.state === 'idle' && snap?.waitingVoice) snap.waitingVoice = false;
   else if (m.type === 'voice_ready') { micPick(); liveCall.hangUp('helper'); voiceConfig(); if (WAKE_OK) send({ type: 'wake_hold', on: wakeHeld }); if (NEEDS_MODEL && !voiceReady() && !process.env.NOVA_TEST_SECRETS && (config.wakeWord || (config.voice && voiceModeOf(config) !== 'live'))) getVoiceModel(); } // a restarted helper has no call mic and none of the settings (the live mode among them)
@@ -3048,8 +3083,8 @@ function switchVoiceMode(mode) {
 
 async function onMenu(id, via) {
   if (id === 'show') ui({ kind: 'summon', show: true });
-  else if (id === 'ask') await typeToAsk();
-  else if (id === 'stop') { const cancelled = busy; if (busy) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' }); endIntro(); controller?.abort(); speech.stop(); ink.stop(cancelled); }
+  else if (id === 'ask') await typeToAsk({ interrupt: true });
+  else if (id === 'stop') { const cancelled = busy; if (busy) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' }); endIntro(); controller?.abort(); speech.stop(); holdWake(false); ink.stop(cancelled); }
   else if (id === 'new') {
     endIntro();
     freshSession('new'); menu();
@@ -3326,7 +3361,14 @@ async function onHighlight(area) {
   } finally { snapping = false; fs.unlink(file).catch(() => {}); }
 }
 // Words said while the talk or highlight keys were held, maybe with an area circled with the highlight keys.
-async function onSpoken(text, area) {
+async function onSpoken(text, area, via = '') {
+  // Reject laptop fan hallucinations, non-speech tags ([music]), and Nova's own speaker echo bleeding into the mic.
+  const noise = isRogueVoiceTranscript(text, { lastSpoken: lastSpokenText, lastSpokenAt, via });
+  if (noise.reject) {
+    logLine('voice_filtered', { reason: noise.reason, chars: String(text ?? '').length, via });
+    if (area?.file) fs.unlink(area.file).catch(() => {});
+    return;
+  }
   if (!area?.file) return enqueue(text, { interrupt: true, image: takeSnap(), byVoice: true });
   try {
     await fitImage(area.file);

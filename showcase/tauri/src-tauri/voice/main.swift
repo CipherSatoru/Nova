@@ -478,7 +478,8 @@ final class AutoGain {
 // after a sentence end). Near-misses the recogniser writes count too ("Jervis", "Nova's", "Jar vis").
 // The name can be the user's own ("Hey Friday"); the greeting stays, so the name alone in a sentence never wakes it.
 enum WakeWord {
-    static let greetings: Set<String> = ["hey", "hi", "hay", "heya", "hiya"]
+    static let greetings: Set<String> = ["hey", "hi", "hay", "heya", "hiya", "ok", "okay", "yo", "hello"]
+    static let thirdPersonVerbs: Set<String> = ["is", "was", "are", "were", "has", "had", "does", "did", "would", "could", "should", "seems", "looks", "sounds", "means", "works", "runs", "uses", "went", "got", "made", "said", "told", "isnt", "wasnt", "doesnt"]
     static let defaultNames = ["nova"]
     // Set and read on the main thread.
     private(set) static var names = defaultNames
@@ -532,8 +533,8 @@ enum WakeWord {
             let before = text[(i == 0 ? text.startIndex : words[i - 1].range.upperBound) ..< w.range.lowerBound]
             // Up to two stray words may come first ("um", "okay", a cough heard as "the"); live text rarely has a full stop.
             let atStart = i <= 2 || before.contains(where: { ".?!".contains($0) })
-            // Only spaces or a comma between greeting and name ("Hey, Nova").
-            guard text[w.range.upperBound ..< words[i + 1].range.lowerBound].allSatisfy({ $0 == " " || $0 == "," }) else { continue }
+            // Spaces, comma, or hyphen between greeting and name ("Hey, Nova", "Hey-Nova").
+            guard text[w.range.upperBound ..< words[i + 1].range.lowerBound].allSatisfy({ $0 == " " || $0 == "," || $0 == "-" }) else { continue }
             var candidates = [(words[i + 1].word, words[i + 1].range.upperBound, allowedEdits)]
             // Split in two ("Jar vis"): joined, it must be a closer match.
             if i + 2 < words.count { candidates.append((words[i + 1].word + words[i + 2].word, words[i + 2].range.upperBound, allowedEdits - 1)) }
@@ -545,6 +546,17 @@ enum WakeWord {
                     let rest = text[end...].drop(while: { !$0.isLetter && !$0.isNumber })
                     return (String(rest).trimmingCharacters(in: .whitespacesAndNewlines), d, nil)
                 }
+            }
+        }
+        // Effortless direct address without needing "Hey": "Nova", "Nova, open Safari", "Nova open YouTube"
+        // (ignores third-person mentions like "Nova is great" and keeps "Hey. Nova" rejected).
+        if custom == nil, let w0 = words.first, defaultNames.contains(w0.word) {
+            let next = words.count > 1 ? words[1] : nil
+            let hasPunct = next.map { text[w0.range.upperBound ..< $0.range.lowerBound].contains(where: { ",!?".contains($0) }) } ?? false
+            let isThirdPerson = next.map { thirdPersonVerbs.contains($0.word) } ?? false
+            if next == nil || hasPunct || !isThirdPerson {
+                let rest = text[w0.range.upperBound...].drop(while: { !$0.isLetter && !$0.isNumber })
+                return (String(rest).trimmingCharacters(in: .whitespacesAndNewlines), 0, nil)
             }
         }
         if late { return (nil, closest, "the phrase came after other words") }
@@ -1467,6 +1479,10 @@ if args.contains("--test-wake") {
     check("Hey Harvey", nil)
     check("Hey jars is ready", nil)
     check("Nova is great", nil)
+    check("Nova", "")
+    check("Nova open YouTube", "open YouTube")
+    check("Hey-Nova, open Mail", "open Mail")
+    check("Yo Nova what time is it?", "what time is it?")
     check("I told him hey Nova", nil)
     check("Um hey Nova, open Mail", "open Mail")
     check("Okay, hi Nova", "")
