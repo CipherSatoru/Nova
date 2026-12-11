@@ -8,7 +8,7 @@
 //                                      answer's text or error (none when cancelled)
 // A cancelled call (they cut in) is aborted and gets no answer. A picture in a tool's result (a screenshot) goes into
 // the call as an image, its text as the answer. news() holds a background agent's report until the call is quiet.
-import { resolveToolSchema } from '@kenkaiiii/gg-ai';
+import { toolToJsonSchema } from './schema-sanitize.mjs';
 import { unknownToolMessage } from '@kenkaiiii/gg-agent';
 import { createLive, val } from './live.mjs';
 import { SLOW_TOOLS } from './tools.mjs';
@@ -54,7 +54,7 @@ export function liveDeclarations(tools, slow = SLOW_TOOLS) {
   const functionDeclarations = [];
   for (const t of tools) {
     let schema;
-    try { schema = cleanLiveSchema(resolveToolSchema(t)); } catch { continue; } // unconvertible schema: left out
+    try { schema = cleanLiveSchema(toolToJsonSchema(t, 'gemini')); } catch { continue; } // unconvertible schema: left out
     const nonBlocking = slow.has(t.name) || SILENT_TOOLS.has(t.name);
     functionDeclarations.push({ name: t.name, description: t.description, parametersJsonSchema: schema, ...(nonBlocking ? { behavior: 'NON_BLOCKING' } : {}) });
   }

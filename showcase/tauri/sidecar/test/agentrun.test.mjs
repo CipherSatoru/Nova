@@ -56,7 +56,7 @@ assert.deepEqual(log.filter((l) => l.isError), [], 'every tool call worked');
 assert.equal(a.dir, path.join(tmp, 'data', 'Nova', 'Agents', a.folder), 'its folder is under NOVA_DATA_DIR');
 // What the model was given: its brief, only its tools, a prompt about its folder.
 assert.match(log[0].prompt, /Brief from Ken:\nMake a landing page for Woof Co\./);
-assert.deepEqual([...log[0].tools].sort(), ['board_read', 'board_write', 'browser_batch', 'browser_click', 'browser_close', 'browser_drag', 'browser_eval', 'browser_hover', 'browser_key', 'browser_nav', 'browser_open', 'browser_scroll', 'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_wait', 'desktop_act', 'desktop_click', 'desktop_close', 'desktop_open', 'desktop_run', 'desktop_screenshot', 'desktop_type', 'edit_file', 'find_files', 'finish', 'list_files', 'list_peers', 'message_agent', 'plan', 'read_file', 'remember_fact', 'run_command', 'search_files', 'search_memory', 'web_fetch', 'web_search', 'write_file']);
+assert.deepEqual([...log[0].tools].sort(), ['board_read', 'board_write', 'edit_file', 'enable_tools', 'find_files', 'finish', 'list_files', 'list_peers', 'message_agent', 'patch_file', 'plan', 'read_file', 'remember_fact', 'run_command', 'search_files', 'search_memory', 'web_fetch', 'web_search', 'write_file']);
 assert.ok(log[0].system.includes(`Your folder is ${a.dir}.`));
 // It asked once (the command), not for overwriting its own file.
 const asks = events.filter((e) => e.type === 'ask');

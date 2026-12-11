@@ -1,7 +1,7 @@
 // Side calls next to the conversation: folding old turns into a summary, the memory pass that learns
 // lasting facts about the user, and the skill pass that keeps a how-to from a request that took many steps. One tool-less turn each, on the cheaper summary model, on this computer's
 // own sign-in. What comes back is redacted and checked before anything is stored.
-import { Agent } from '@kenkaiiii/gg-agent';
+import { NovaAgent as Agent } from './engine.mjs';
 import { REDACTION_MARKER, environmentSecrets, redactText } from '@kenkaiiii/gg-ai';
 import { getLowestThinkingLevel, getModel, getSummaryModel } from '@kenkaiiii/gg-core';
 import { ClaudeCodeAgent } from './claudecode.mjs';

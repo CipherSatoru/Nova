@@ -4,7 +4,8 @@
 // in:  {t:'start', agent, model, content} {t:'reply', id, value} {t:'steer', text} {t:'allow', on}
 // out: {t:'beat'} {t:'tick'} {t:'tool', name} {t:'ui', m} (an operator's {kind:'hands'} overlay message) {t:'turn', usage} {t:'plan', text} {t:'ask', id, question} {t:'ask_cancel', id}
 //      {t:'creds', id} {t:'finish', result} {t:'end', ok, error?}
-import { Agent } from '@kenkaiiii/gg-agent';
+import { NovaAgent } from './engine.mjs';
+import { createToolManager } from './tool-loader.mjs';
 import { pointScale, registerRuntimeModels } from '@kenkaiiii/gg-core';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -151,7 +152,7 @@ async function run({ agent: a, model: md, content }) {
       return c?.apiKey ? { apiKey: c.apiKey, baseUrl: md.baseUrl } : null;
     },
   });
-  const tools = [
+  const allAgentTools = [
     ...guardTools(toolsFor(a.type, all), { headless: a.type !== 'operator' }),
     {
       name: 'list_peers', description: 'List other active and recently finished Nova background agents (their ids, roles, status, folders, and outcomes) so you can coordinate or collaborate with them.',
@@ -231,6 +232,23 @@ async function run({ agent: a, model: md, content }) {
       },
     },
   ];
+  // Lean toolset for coding/research/organizer agents: defer bulky browser/desktop/skills schemas behind enable_tools
+  // unless the brief explicitly requests them, cutting per-turn prompt bloat by >50% on open-weight models!
+  const useLazyTools = a.type === 'maker' || a.type === 'researcher' || a.type === 'organizer';
+  const toolMgr = useLazyTools
+    ? createToolManager({
+      allTools: allAgentTools,
+      deferredGroups: ['browser', 'desktop', 'skills'],
+      onChange: (next) => { agent?.setTools?.(next); },
+    })
+    : null;
+  if (toolMgr) {
+    // Only pre-unlock groups explicitly mentioned in the user's brief (never pre-load desktop/browser for pure coding).
+    const briefText = typeof content === 'string' ? content : (Array.isArray(content) ? content.map((p) => p?.text ?? '').join(' ') : '');
+    if (/\b(virtual desktop|xvfb|desktop_open|desktop_run|pygame|tkinter|gui app)\b/i.test(briefText)) toolMgr.unlock(['desktop']);
+    if (/\b(browser|lichess|chess|itch\.io|gmail|youtube|login|sign in)\b/i.test(briefText)) toolMgr.unlock(['browser']);
+  }
+  const tools = toolMgr ? toolMgr.activeTools() : allAgentTools;
   if (md.modelInfo) registerRuntimeModels([md.modelInfo]);
   const ctl = new AbortController();
   const budget = (md.budget ?? 150_000) * 4;
@@ -243,11 +261,12 @@ async function run({ agent: a, model: md, content }) {
   else if (route === 'claude-code') agent = new ClaudeCodeAgent({ ...common, executable: md.cc.executable, env: md.cc.env, cwd: a.dir });
   else if (route === 'codex') agent = new CodexAgent({ ...common, codex: md.codex, cwd: a.dir, write: () => allow && (a.type === 'maker' || a.type === 'organizer') });
   else if (md.provider === 'hermes' || route === 'hermes') {
-    agent = createHermesAgent({ system: common.system, cwd: a.dir, allowActions: () => allow, tools, signal: ctl.signal, session: `nova-agent-${a.id}` });
+    agent = createHermesAgent({ system: common.system, cwd: a.dir, allowActions: () => allow, tools: allAgentTools, signal: ctl.signal, session: `nova-agent-${a.id}` });
   } else {
-    agent = new Agent({
-      ...common, provider: md.provider, maxTurnExtensions: 0, baseUrl: md.baseUrl, transportSessionId: a.id ? `nova-agent-${a.id}` : undefined,
+    agent = new NovaAgent({
+      ...common, provider: md.provider, baseUrl: md.baseUrl, transportSessionId: a.id ? `nova-agent-${a.id}` : undefined,
       ...(md.supportsImages === false ? { supportsImages: false } : {}),
+      deferredToolHint: (name) => toolMgr?.hintFor(name) ?? null,
       resolveCredentials: async () => {
         const c = await request({ t: 'creds' }, null, 15_000);
         if (!c?.apiKey && md.provider !== 'local') throw new Error(c?.error || 'No sign-in for this model.');
@@ -260,7 +279,8 @@ async function run({ agent: a, model: md, content }) {
   const activeToolNames = new Map();
   const detailOf = (name, args = {}) => {
     const a0 = args && typeof args === 'object' ? args : {};
-    if (name === 'read_file' || name === 'write_file' || name === 'edit_file') return `${name}: ${path.basename(String(a0.path ?? ''))}`;
+    if (name === 'read_file' || name === 'write_file' || name === 'edit_file' || name === 'patch_file') return `${name}: ${path.basename(String(a0.path ?? ''))}`;
+    if (name === 'enable_tools') return `unlock: ${(Array.isArray(a0.groups) ? a0.groups : []).join(', ')}`;
     if (name === 'run_command') return `run: ${String(a0.command ?? '').slice(0, 60)}`;
     if (name === 'web_search') return `search: ${String(a0.query ?? '').slice(0, 50)}`;
     if (name === 'web_fetch' || name === 'browser_open') return `${name}: ${String(a0.url ?? '').slice(0, 60)}`;
@@ -276,7 +296,7 @@ async function run({ agent: a, model: md, content }) {
     for await (const e of agentEvents(agent.prompt(input))) {
       if (e.type === 'text_delta') { cur += e.text ?? ''; tick(); }
       else if (e.type === 'thinking_delta' || e.type === 'toolcall_delta' || e.type === 'keepalive') tick();
-      else if (e.type === 'retry') send({ t: 'retry', reason: String(e.reason ?? e.message ?? 'Retrying…').slice(0, 90) });
+      else if (e.type === 'retry') { tick(); send({ t: 'retry', reason: String(e.reason ?? e.message ?? 'Retrying…').slice(0, 90) }); }
       else if (e.type === 'tool_call_start') {
         inTool++; usedTools.add(e.name);
         if (e.toolCallId) activeToolNames.set(e.toolCallId, e.name);

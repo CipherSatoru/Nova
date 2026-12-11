@@ -1,6 +1,16 @@
 {
   "updates": [
     {
+      "version": "0.11.0",
+      "date": "2026-12-11",
+      "items": [
+        { "kind": "new", "title": "Nova Native Agent Engine", "text": "Replaced gg-agent with a direct SSE engine for NVIDIA, Gemini, Claude and OpenAI." },
+        { "kind": "new", "title": "Fuzzy edit and unified patches", "text": "Four-tier fuzzy edit_file, unified patch_file and persistent shell working dirs." },
+        { "kind": "improved", "title": "Lean on-demand tool loading", "text": "Cuts prompt tool bloat over 50% with lazy enable_tools and smart arg coercion." },
+        { "kind": "fixed", "title": "No more 3-minute agent kills", "text": "Fixes Gemini 400 schema crashes, NVIDIA stalls, loopguard locks and watchdog kills." }
+      ]
+    },
+    {
       "version": "0.10.0",
       "date": "2026-12-08",
       "items": [
@@ -513,13 +523,6 @@
       "date": "2026-11-08",
       "items": [
         { "kind": "fixed", "title": "Steps said once, not twice", "text": "Guided steps were sometimes read out twice. Now you hear each one once." }
-      ]
-    },
-    {
-      "version": "0.1.27",
-      "date": "2026-11-08",
-      "items": [
-        { "kind": "fixed", "title": "Updates download reliably", "text": "Updates failed when GitHub was slow. I added a backup route so they come through." }
       ]
     }
   ]

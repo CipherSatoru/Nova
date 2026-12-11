@@ -5,7 +5,8 @@
 // in:  {type:'menu', id} {type:'answer', id, text} {type:'ui_ready'}
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
 import { CONFIG_PATH, DATA_DIR, NOVA_DIR } from './datadir.mjs';
-import { Agent } from '@kenkaiiii/gg-agent';
+import { NovaAgent } from './engine.mjs';
+import { createToolManager } from './tool-loader.mjs';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
 import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
 import { SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, isYes, toolLog } from './safety.mjs';
@@ -1330,6 +1331,7 @@ async function agentModel(override) {
   };
 }
 let agentRoute = null;
+let chatToolMgr = null;
 // The chat's thinking level (null: off); side calls never think harder than this.
 const CHAT_THINKING = process.env.NOVA_THINKING === 'off' ? null : process.env.NOVA_THINKING || 'low';
 // How hard a model thinks: the effort set for its slot (the default, a heavy job, a backup), within what it supports.
@@ -1368,6 +1370,7 @@ function makeAgent(cc) {
     signal: controller.signal,
   };
   if (cc) {
+    chatToolMgr = null;
     const sid = session?.id;
     agent = new ClaudeCodeAgent({
       ...common, executable: cc.executable, env: cc.env, cwd: WORKDIR, keepWarm: true,
@@ -1376,8 +1379,18 @@ function makeAgent(cc) {
     });
     return;
   }
-  agent = new Agent({
+  chatToolMgr = config.lite
+    ? null
+    : createToolManager({
+      allTools: tools,
+      deferredGroups: ['browser', 'desktop', 'vault', 'schedule', 'skills', 'focus', 'mcp'],
+      onChange: (next) => { agent?.setTools?.(next); },
+    });
+  agent = new NovaAgent({
     ...common,
+    tools: chatToolMgr ? chatToolMgr.activeTools() : common.tools,
+    deferredToolHint: (name) => chatToolMgr?.hintFor(name) ?? null,
+    supportsImages: seesImagesCustom(config.provider, config.model),
     provider: config.provider,
     // One hour on Anthropic (falls back to 5 min elsewhere); the key keeps one conversation on one cache.
     cacheRetention: 'long',
@@ -1901,6 +1914,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   menu();
   controller = new AbortController();
   agent.setSignal(controller.signal);
+  // Pre-unlock any deferred tool group clearly referenced by the user's message so turn 0 has zero extra latency.
+  chatToolMgr?.autoUnlockForText(text);
   // "Send an agent to…": the agents' corner hatches one instead of the thought cloud while the brief is written.
   const agentish = !intro && !news && wantsAgent(text);
   turnImage = image;

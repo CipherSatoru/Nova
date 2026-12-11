@@ -18,12 +18,14 @@ import { addJob, getJob, jobsText, removeJob, updateJob } from './jobs.mjs';
 import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkillFile, saveSkill, screenSkill, skillFiles } from './skills.mjs';
 import { createNovaBrowser } from './browser.mjs';
 import { createVirtualDesktop } from './desktop.mjs';
+import { applySmartEdit, applyUnifiedPatch, quickSanityCheck } from './patch-engine.mjs';
+import { createShellSession } from './shell-session.mjs';
 
 /** Tools slow enough to want a spoken beat first ("One sec."). In a Live call they also don't block it: she says the
  *  beat and stays free (livebrain.mjs). */
 export const SLOW_TOOLS = new Set([
   'web_search', 'web_fetch', 'see_photo', 'show_media', 'take_screenshot', 'read_window', 'act_in_app',
-  'run_command', 'search_files', 'find_files', 'list_windows', 'draw', 'write_file', 'edit_file',
+  'run_command', 'search_files', 'find_files', 'list_windows', 'draw', 'write_file', 'edit_file', 'patch_file',
   'use_connection', 'connection_tools', 'add_connection', 'login_connection', 'install_skill',
   'browser_open', 'browser_handoff',
   'desktop_open', 'desktop_run', 'desktop_screenshot', 'desktop_click', 'desktop_type', 'desktop_act',
@@ -842,6 +844,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     show: (beats, id, opts) => draw({ beats }, { toolCallId: id }, opts),
   };
 
+  const shellSession = createShellSession({ initialCwd: workdir, shellFor });
+
   const tools = [
     {
       name: 'take_screenshot',
@@ -1083,7 +1087,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     {
-      name: 'edit_file', description: 'Make surgical exact search-and-replace edits in an existing text file without rewriting the whole file. Pass either (old_string + new_string) or edits: [{old_string, new_string}]. Prefer this over write_file whenever modifying existing code or documents.',
+      name: 'edit_file', description: 'Make surgical search-and-replace edits in an existing text file without rewriting the whole file. Supports exact matching plus automatic indentation/whitespace-tolerant and high-confidence fuzzy matching. Pass either (old_string + new_string) or edits: [{old_string, new_string}]. Prefer this or patch_file over write_file whenever modifying existing code.',
       parameters: z.object({
         path: z.string(),
         old_string: z.string().optional(),
@@ -1102,22 +1106,49 @@ A drawing stays until the user clears it or the window changes; your next drawin
           ? edits
           : (oldStr !== undefined && newStr !== undefined ? [{ old_string: oldStr, new_string: newStr, replace_all: replaceAll }] : null);
         if (!list) throw new Error('Provide old_string and new_string, or an edits array.');
-        let content = await fs.readFile(f, 'utf8');
+        const content = await fs.readFile(f, 'utf8');
         let next = content, applied = 0;
+        const strategies = [];
         for (const [idx, e] of list.entries()) {
-          if (!e.old_string) throw new Error(`Edit #${idx + 1}: old_string cannot be empty.`);
-          const parts = next.split(e.old_string);
-          if (parts.length < 2) throw new Error(`Edit #${idx + 1}: old_string not found in ${f}. Read the file first and match exact text and whitespace.`);
-          if (parts.length > 2 && !e.replace_all) throw new Error(`Edit #${idx + 1}: old_string matched ${parts.length - 1} times in ${f}; include more surrounding context or set replace_all: true.`);
-          next = e.replace_all ? parts.join(e.new_string) : parts[0] + e.new_string + parts.slice(1).join(e.old_string);
-          applied += e.replace_all ? parts.length - 1 : 1;
+          const res = applySmartEdit(next, e, f);
+          if (!res.ok) throw new Error(`Edit #${idx + 1}: ${res.error}`);
+          next = res.content;
+          applied += res.applied;
+          if (res.strategy && res.strategy !== 'exact') strategies.push(res.strategy);
         }
         if (v.level === ASK && !(await confirm(`Edit ${path.basename(f)} (${applied} change${applied === 1 ? '' : 's'})?`, ctx))) {
           throw new Error(`${userName} said no, so I didn't edit ${p}.`);
         }
         await fs.writeFile(f, next);
         const delta = next.split(/\r?\n/).length - content.split(/\r?\n/).length;
-        return `Edited ${f}: applied ${applied} replacement${applied === 1 ? '' : 's'} (${delta >= 0 ? `+${delta}` : delta} lines).`;
+        const warn = quickSanityCheck(f, next);
+        const stratNote = strategies.length ? ` [${strategies.join(', ')}]` : '';
+        return `Edited ${f}: applied ${applied} replacement${applied === 1 ? '' : 's'} (${delta >= 0 ? `+${delta}` : delta} lines)${stratNote}.${warn ? `\n${warn}` : ''}`;
+      },
+    },
+    {
+      name: 'patch_file', description: 'Apply a unified diff patch (one or more @@ hunks with context " ", removed "-", and added "+" lines) to an existing file. Ideal for multi-location edits in one turn with automatic whitespace/fuzzy hunk matching.',
+      parameters: z.object({
+        path: z.string(),
+        patch: z.string().min(1),
+      }),
+      executionMode: 'sequential',
+      execute: async ({ path: p, patch }, ctx) => {
+        if (!allowActions()) throw new Error(actionsOff);
+        p = at(p);
+        const f = allowed(checkRead(p, HOME));
+        const v = checkWrite(p, HOME, { exists: true, own, readOnly: readOnly() });
+        allowed(v);
+        const content = await fs.readFile(f, 'utf8');
+        const res = applyUnifiedPatch(content, patch, f);
+        if (!res.ok) throw new Error(res.error);
+        if (v.level === ASK && !(await confirm(`Patch ${path.basename(f)} (${res.hunksApplied} hunk${res.hunksApplied === 1 ? '' : 's'})?`, ctx))) {
+          throw new Error(`${userName} said no, so I didn't patch ${p}.`);
+        }
+        await fs.writeFile(f, res.content);
+        const delta = res.content.split(/\r?\n/).length - content.split(/\r?\n/).length;
+        const warn = quickSanityCheck(f, res.content);
+        return `Patched ${f}: applied ${res.hunksApplied} hunk${res.hunksApplied === 1 ? '' : 's'} (${delta >= 0 ? `+${delta}` : delta} lines).${warn ? `\n${warn}` : ''}`;
       },
     },
     {
@@ -1136,24 +1167,32 @@ A drawing stays until the user clears it or the window changes; your next drawin
       },
     },
     {
-      name: 'run_command', description: `Run a shell command in ${where} (or an optional cwd directory) and return its output. Use it for builds, tests, git, package managers, scripts, and CLI utilities; prefer edit_file/write_file for editing files and open for launching apps/links.`,
+      name: 'run_command', description: `Run a shell command in ${where} (or an optional cwd directory) and return its output. Working directory persists across sequential commands unless cwd or reset_session is passed. Use it for builds, tests, git, package managers, scripts, and CLI utilities; prefer edit_file/patch_file/write_file for editing files and open for launching apps/links.`,
       parameters: z.object({
         command: z.string(),
         cwd: z.string().optional(),
         timeout_sec: z.number().int().min(5).max(300).optional(),
+        reset_session: z.boolean().optional(),
       }),
       executionMode: 'sequential', timeoutMs: 360_000,
-      execute: async ({ command, cwd: reqCwd, timeout_sec: timeoutSec }, ctx) => {
+      execute: async ({ command, cwd: reqCwd, timeout_sec: timeoutSec, reset_session: resetSession = false }, ctx) => {
         if (!allowActions()) throw new Error(actionsOff);
-        const cwd = reqCwd ? allowed(checkRead(at(reqCwd), HOME)) : (fileDir() || workdir);
+        const defaultDir = fileDir() || workdir;
+        if (resetSession) shellSession.reset(defaultDir);
+        const cwd = reqCwd ? allowed(checkRead(at(reqCwd), HOME)) : (fileDir() ? fileDir() : shellSession.getCwd());
         const v = classifyCommand(command, HOME, { exists: existsSync, cwd, own, readOnly: readOnly() });
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason} Don't try to get around this; tell ${userName} what you wanted to do instead.`);
         if (v.level === ASK && !(await confirm(`Run \`${command.length > 70 ? command.slice(0, 67) + '…' : command}\`?${v.reason ? ' ' + v.reason : ''}`, ctx))) {
           throw new Error(`${userName} said no, so the command didn't run.`);
         }
-        const [sh, shArgs, shOpts] = shellFor(command);
-        const timeout = Math.min(300_000, Math.max(5_000, (timeoutSec ?? 120) * 1000));
-        const r = await run(sh, shArgs, { ...shOpts, cwd, timeout, env: { ...process.env, ...GIT_SAFE } });
+        const timeoutMs = Math.min(300_000, Math.max(5_000, (timeoutSec ?? 120) * 1000));
+        const r = await shellSession.run(command, {
+          cwd: reqCwd ? cwd : (fileDir() ? cwd : undefined),
+          timeoutMs,
+          env: { ...process.env, ...GIT_SAFE },
+          signal: ctx?.signal,
+          reset: resetSession,
+        });
         const out = clip((r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : '')).trim() || '(no output)', 24_000);
         if (r.err && r.err.code !== 0) throw new Error(`Exit ${r.err.code ?? r.err.signal}\n${out}`);
         return out;

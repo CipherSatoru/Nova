@@ -48,8 +48,19 @@ const signalOf = (raw) => {
   const c = typeof raw === 'string' ? raw : raw?.content ?? '';
   return typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b?.type === 'text' ? b.text : b?.type === 'image' ? `image:${b.data ?? ''}` : '')).join('\n') : '';
 };
-// Looking is never refused: it is the step the guard itself asks for, and it changes nothing.
-const LOOKS = new Set(['take_screenshot']);
+// Looking and read-only status/inspection tools are never refused by the screen-action loop guard:
+// take_screenshot is what the guard itself asks for, and polling agent_report / board_read / list_* is read-only.
+const LOOKS = new Set([
+  'take_screenshot',
+  'agent_report',
+  'list_peers',
+  'board_read',
+  'list_jobs',
+  'list_commitments',
+  'list_lessons',
+  'list_files',
+  'enable_tools',
+]);
 // act_in_app without "Now showing:" (the helper sent no controls) says nothing about the screen, so it can't show a loop.
 const saysNothing = (name, raw) => name === 'act_in_app' && typeof raw === 'string' && !/\nNow showing: /.test(raw);
 const digest = (s) => createHash('sha1').update(String(s)).digest('hex').slice(0, 12);
